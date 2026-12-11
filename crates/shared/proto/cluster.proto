@@ -1,0 +1,96 @@
+syntax = "proto3";
+package cluster;
+
+// Canal bidireccional entre el agente y el control plane: el agente envia metricas/logs y recibe su estado deseado
+service ClusterControl {
+    rpc StreamSync(stream AgentToControl) returns (stream ControlToAgent);
+}
+
+// Mensajes del Worker Agent hacia el Control Plane
+message AgentToControl {
+    oneof payload {
+        Handshake handshake = 1;
+        Heartbeat heartbeat = 2;
+        LogChunk log_chunk = 3;
+    }
+}
+
+message Handshake {
+    string node_id = 1;
+    string join_token = 2;
+    string hostname = 3;
+    string wg_ip = 4; // IP privada en Wireward
+    string arch = 5; // Arquitectura del nodo (ej. amd64, arm64)
+}
+
+message Heartbeat {
+    NodeMetrics metrics = 1;
+    repeated ObservedContainer containers = 2;
+}
+
+message NodeMetrics {
+  uint32 cpu_cores = 1;           // Numero total de nucleos logicos (ej. 4 en Raspberry Pi)
+  float cpu_used_percent = 2;     // Porcentaje de uso global (0.0 a 100.0)
+  uint64 ram_total_mb = 3;        // RAM fisica total en MB
+  uint64 ram_free_mb = 4;         // RAM disponible real en MB
+  uint64 disk_total_gb = 5;       // Espacio total en disco raiz (/) en GB
+  uint64 disk_free_gb = 6;        // Espacio libre en disco en GB (clave para descargar imagenes Docker)
+  float temp_celsius = 7;         // Temperatura del SoC/CPU en °C (0.0 si el sensor no esta disponible)
+  uint64 uptime_seconds = 8;      // Tiempo encendido del nodo
+}
+
+message ObservedContainer {
+  string placement_id = 1;
+  string container_id = 2;
+  string app_id = 3;
+  uint32 config_version = 4;
+  string state = 5;         // "running", "exited", "restarting"
+  string health_status = 6; // "healthy", "unhealthy", "starting"
+  uint32 host_port = 7;     // Puerto dinamico asignado por Docker
+  float cpu_percent = 8;
+  uint64 memory_mb = 9;
+}
+
+message LogChunk {
+  string placement_id = 1;
+  string stream_type = 2; // "stdout" o "stderr"
+  string line = 3;
+}
+
+// Mensajes del Control Plane hacia el Worker Agent
+message ControlToAgent {
+  oneof payload {
+    DesiredStateUpdate desired_state = 1;
+    LogStreamCommand log_command = 2;
+  }
+}
+
+message DesiredStateUpdate {
+  uint64 revision = 1;
+  repeated ContainerSpec containers = 2;
+}
+
+message ContainerSpec {
+  string placement_id = 1;
+  string app_id = 2;
+  string app_slug = 3;
+  string image = 4;
+  uint32 config_version = 5;
+  uint32 internal_port = 6;
+  string health_path = 7;
+  uint64 cpu_millicores = 8;
+  uint64 memory_bytes = 9;
+  map<string, string> env_vars = 10;     // Inyectadas en RAM
+  repeated SecretFile secret_files = 11; // Montadas en /dev/shm (tmpfs)
+}
+
+message SecretFile {
+  string filename = 1;
+  string mount_path = 2;
+  bytes content = 3;
+}
+
+message LogStreamCommand {
+  string placement_id = 1;
+  bool active = 2; // true = iniciar stream, false = detener
+}

@@ -34,7 +34,7 @@
             "previewLimit": 50,
             "driver": "SQLite",
             "name": "infra",
-            "database": "orchestrator/io-vira-orchestrator.db"
+            "database": "crates/control-plane/storage/app/database.sqlite"
         }
     ],
     "sqltools.useNodeRuntime": true

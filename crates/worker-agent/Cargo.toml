@@ -1,0 +1,23 @@
+[package]
+name = "worker-agent"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+shared = { path = "../shared" }
+tokio.workspace = true
+futures-util.workspace = true
+anyhow.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+uuid.workspace = true
+dashmap.workspace = true
+bollard.workspace = true
+sysinfo.workspace = true
+reqwest.workspace = true
+tonic.workspace = true
+tokio-stream.workspace = true
+tokio-util.workspace = true
