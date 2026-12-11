@@ -80,6 +80,10 @@ impl LogHandler {
         hub: Inject<ClusterHub>,
     ) -> Result<EventStream, laravel::Error> {
         let placements = Placement::query().filter(Placement::app_id.eq(app_id)).get().await?;
+        if placements.is_empty() {
+            return Err(laravel::Error::msg("No se encontraron placements para la app"));
+        }
+    
         let mut rx = hub.log_broadcast.subscribe();
         let mut placement_ids = HashSet::with_capacity(placements.len());
         let mut cleanup = StreamCleanupGuard {
