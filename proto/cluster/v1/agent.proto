@@ -1,0 +1,66 @@
+syntax = "proto3";
+
+package cluster.v1;
+
+option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1";
+
+import "cluster/v1/workload.proto";
+
+// Mensajes del Worker Agent hacia el Control Plane
+message AgentToControl {
+    oneof payload {
+        Handshake handshake = 1;
+        Heartbeat heartbeat = 2;
+        LogChunk log_chunk = 3;
+    }
+}
+
+message Handshake {
+  string node_id = 1;
+  string join_token = 2;
+  string hostname = 3;
+  string wg_ip = 4; // IP privada en la malla WireGuard
+  string arch = 5;  // Arquitectura del nodo (amd64, arm64)
+}
+
+message Heartbeat {
+  NodeMetrics metrics = 1;
+  // El agente devuelve sus placements rellenando solo placement_id y status
+  repeated Placement placements = 2;
+}
+
+message NodeMetrics {
+  uint32 cpu_cores = 1;
+  repeated double cpu_used_percent = 2;
+  uint64 ram_total_mb = 3;
+  uint64 ram_free_mb = 4;
+  uint64 disk_total_gb = 5;
+  uint64 disk_free_gb = 6;
+  float temp_celsius = 7;    // Temperatura SoC/CPU (0.0 si no hay sensor)
+  uint64 uptime_seconds = 8;
+}
+
+message LogChunk {
+  string placement_id = 1;
+  string stream_type = 2; // "stdout" o "stderr"
+  string line = 3;
+}
+
+// Mensajes del Control Plane hacia el Worker Agent
+message ControlToAgent {
+  oneof payload {
+    DesiredStateUpdate desired_state = 1;
+    LogStreamCommand log_command = 2;
+  }
+}
+
+message DesiredStateUpdate {
+  uint64 revision = 1;
+  // El Control Plane envia la lista completa de placements asignados al nodo con su spec
+  repeated Placement placements = 2;
+}
+
+message LogStreamCommand {
+  string placement_id = 1;
+  bool active = 2; // true = iniciar stream de logs, false = detener
+}

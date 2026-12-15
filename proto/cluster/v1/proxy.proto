@@ -1,0 +1,28 @@
+syntax = "proto3";
+
+package cluster.v1;
+
+option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1";
+
+message ProxyHandshake {
+  string proxy_id = 1;
+  string join_token = 2;
+}
+
+message RouteTableUpdate {
+  uint64 revision = 1;
+  repeated DomainRoute routes = 2;
+}
+
+message DomainRoute {
+  string hostname = 1;           // Ej. "api.midominio.com"
+  string app_id = 2;
+  bool tls_enabled = 3;
+  repeated BackendTarget targets = 4; // Solo replicas en estado "healthy"
+}
+
+message BackendTarget {
+  string placement_id = 1;
+  string wg_ip = 2;     // IP WireGuard del Worker Node donde corre la replica
+  uint32 host_port = 3; // Puerto dinamico expuesto por Docker en ese nodo
+}

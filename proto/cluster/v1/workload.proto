@@ -1,0 +1,51 @@
+syntax = "proto3";
+
+package cluster.v1;
+
+option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1";
+
+message Placement {
+    string placement_id = 1;
+    string app_id = 2;
+    string node_id = 3;
+
+    PlacementSpec spec = 4; // Propiedad exclusiva de Control Plane
+
+    PlacementStatus status = 5; // Propiedad exclusiva del Worker Agent (Estado actual / Observado)
+}
+
+message PlacementSpec {
+    string app_slug = 1;
+    string image = 2;
+    uint32 config_version = 3;
+    uint32 internal_port = 4;
+    string health_path = 5;
+    uint64 cpu_millicores = 6;
+    uint64 memory_bytes = 7;
+    map<string, string> env_vars = 8; // Variables de entorno inyectadas en RAM
+    repeated SecretFile secret_files = 9; // Archivos montados en /dev/shm (tmpfs)
+    repeated VolumeMount volumes = 10; // Volúmenes montados en el contenedor
+}
+
+message PlacementStatus {
+    string container_id = 1;
+    uint32 observed_config_version = 2;
+    string state = 3; // Estado actual del contenedor: "pending", "running", "exited", "restarting"
+    string health_status = 4; // Estado de salud del contenedor: "starting", "healthy", "unhealthy"
+    uint32 host_port = 5; // Puerto efímero asignado por Docker en el nodo
+    float cpu_percent = 6;
+    uint64 memory_mb = 7;
+    string error_message = 8; // Mensaje de error en caso de fallo del contenedor
+}
+
+message SecretFile {
+  string filename = 1;
+  string mount_path = 2;
+  bytes content = 3;
+}
+
+message VolumeMount {
+  string host_path = 1;      // Ej. /var/lib/paas/shared-storage/mi-app/data
+  string container_path = 2; // Ej. /app/data
+  bool read_only = 3;
+}
