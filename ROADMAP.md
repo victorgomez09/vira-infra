@@ -91,3 +91,45 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
 
 ## Pruebas
 - Monitorizar con ```watch -n 2 "ps -o pid,rss,vsz,%cpu,comm -p PID"```
+
+
+# CONTROL PLANE
+
+## Fase 1: Almacenamiento SQLite WAL y Migraciones (`database/migrations` + `internal/master/store`)
+- [ ] Configurar conexión SQLite en `config/database.go` con `SetMaxOpenConns(1)` para serializar escrituras y evitar bloqueos `SQLITE_BUSY` entre HTTP y heartbeats gRPC.
+- [ ] Aplicar pragmas de resiliencia al abrir la base de datos: `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;` y `PRAGMA foreign_keys=ON;`.
+- [ ] Crear las migraciones en `database/migrations/` para las 5 tablas clave:
+  - [ ] `nodes`: `id`, `hostname`, `wg_ip`, `arch` (`amd64`/`arm64`), `status` (`online`/`offline`), métricas (`cpu_cores`, `cpu_used`, `ram_total_mb`, `ram_free_mb`, `disk_free_gb`, `temp_celsius`) y `last_heartbeat_at`.
+  - [ ] `apps`: `id`, `slug`, `image`, `target_arch`, `desired_replicas`, `min_replicas`, `max_replicas`, `target_cpu_percent`, `internal_port`, `health_path`, `cpu_millicores`, `memory_bytes`, `config_version`, `env_json`, `volumes_json`.
+  - [ ] `app_secrets`: `id`, `app_id`, `filename`, `mount_path`, `encrypted_content` (cifrado ChaCha20-Poly1305).
+  - [ ] `placements`: `id`, `app_id`, `node_id`, `config_version`, `observed_config_version`, `state`, `health_status`, `host_port`, `cpu_percent`, `memory_mb`, `error_message`.
+  - [ ] `routes`: `hostname`, `app_id`, `tls_enabled`.
+- [ ] Implementar repositorio en `internal/master/store` usando `*sql.DB` estándar para que tanto el Hub gRPC como el Scheduler operen con transacciones atómicas sin acoplarse al ORM.
+
+---
+
+## Fase 2: Hub gRPC y Sincronización Multi-Nodo (`internal/master/hub`)
+- [ ] Implementar `pb.ClusterControlServer` (`StreamSync` y `WatchRoutes`) con mapas concurrentes (`agentStreams`, `proxyStreams`, `logSubscribers`).
+- [ ] Validar `JOIN_TOKEN` en el `Handshake`, registrar nodo (`wg_ip`, `arch`, `online`) y despachar al instante su `DesiredStateUpdate` desde SQLite (recuperación idempotente ante caídas del maestro y limpieza de *split-brain*).
+- [ ] Procesar `Heartbeat` actualizando métricas y estado observado de cada `Placement`, notificando a `WatchRoutes` si cambian puertos o salud.
+- [ ] Exponer `NotifyNode(nodeID)`, `SetLogStream(nodeID, placementID, active)` y `BroadcastRoutes()`.
+
+---
+
+## Fase 3: Planificador Distribuido Multi-Nodo (`internal/master/scheduler`)
+- [ ] Implementar bucle reactivo disparado por canal `reconcileCh` (buffer `1`) y ticker cada `5s`.
+- [ ] **Failover:** Marcar `"offline"` nodos sin heartbeat en más de `15s` y eliminar sus `placements` para reprogramarlos en nodos sanos.
+- [ ] **Filtering + Scoring:** Descartar nodos `"offline"`, incompatibles en `arch`, con `temp_celsius > 80.0` o sin RAM libre; puntuar mejor nodos descargados y penalizar nodos que ya ejecuten réplicas de esa misma `app_id`.
+
+---
+
+## Fase 4: Auto-Escalado Horizontal — HPA (`internal/master/autoscaler`)
+- [ ] Evaluar cada `15s` la media de `cpu_percent` de réplicas `"healthy"` aplicando `ceil(current * (avgCPU / targetCPU))` dentro de `[min_replicas, max_replicas]` con *cooldown* (`60s` subida / `180s` bajada) y señal a `reconcileCh`.
+
+---
+
+## Fase 5: Inyección en Laravel Go, Controladores y Tiempo Real (`services/`, `app/Http/`, `routes/`)
+- [ ] Registrar `Store`, `Hub`, `Scheduler` y `reconcileCh` dentro de `services/services.go` para inyección explícita en los controladores.
+- [ ] Arrancar el servidor gRPC (`:50051`) en una goroutine paralela durante el inicio de la aplicación junto con el servidor HTTP de Laravel Go (`:8080`).
+- [ ] Crear controladores híbridos (JSON para CLI / Inertia + Svelte para panel web) para nodos, apps, escalado, secretos y rutas, enviando señal a `reconcileCh` tras cada mutación en SQLite.
+- [ ] Implementar endpoint de logs en vivo (`SSE` o `Reverb`) suscrito a `hub.logSubscribers` con limpieza automática al cerrar conexión.
