@@ -13,7 +13,7 @@ build-master:
 	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/control-plane ./cmd/control-plane
 
 build-agent-amd64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/worker-agent-amd64 ./cmd/worker-agent
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o bin/worker-agent-amd64 ./cmd/agent
 
 build-agent-arm64:
-	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/worker-agent-arm64 ./cmd/worker-agent
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -ldflags="-s -w" -o bin/worker-agent-arm64 ./cmd/agent

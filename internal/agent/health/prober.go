@@ -27,16 +27,21 @@ type record struct {
 	consecutiveFails int
 }
 
+type targetKey struct {
+	placement string
+	port      uint32
+}
+
 type Prober struct {
 	mu      sync.RWMutex
-	records map[string]*record
+	records map[targetKey]*record
 	client  *http.Client
 }
 
 func NewProber() *Prober {
 	return &Prober{
-		records: make(map[string]*record),
-		client:  &http.Client{},
+		records: make(map[targetKey]*record),
+		client:  &http.Client{Timeout: 2 * time.Second},
 	}
 }
 
@@ -44,8 +49,7 @@ func (p *Prober) Register(target Target) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	key := target.PlacementId
-	// Re-registering with a different port or path (e.g. rolling update) resets the probe state
+	key := targetKey{target.PlacementId, target.HostPort}
 	if rec, exists := p.records[key]; !exists || rec.target != target {
 		p.records[key] = &record{
 			target:           target,
@@ -56,19 +60,35 @@ func (p *Prober) Register(target Target) {
 	}
 }
 
+func (p *Prober) RegisterIfAbsent(target Target) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := targetKey{target.PlacementId, target.HostPort}
+	if _, ok := p.records[key]; !ok {
+		p.records[key] = &record{target: target, status: StatusStarting}
+	}
+}
+
 func (p *Prober) Unregister(target Target) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	key := target.PlacementId
-	delete(p.records, key)
+	if target.HostPort != 0 {
+		delete(p.records, targetKey{target.PlacementId, target.HostPort})
+		return
+	}
+	for key := range p.records {
+		if key.placement == target.PlacementId {
+			delete(p.records, key)
+		}
+	}
 }
 
 func (p *Prober) GetStatus(target Target) string {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 
-	key := target.PlacementId
+	key := targetKey{target.PlacementId, target.HostPort}
 	if rec, exists := p.records[key]; exists {
 		return rec.status
 	}
@@ -86,20 +106,23 @@ func (p *Prober) Start(ctx context.Context, interval time.Duration) {
 		case <-ticker.C:
 			p.mu.RLock()
 			for _, rec := range p.records {
-				go p.probe(rec.target)
+				go p.probe(rec)
 			}
 			p.mu.RUnlock()
 		}
 	}
 }
 
-func (p *Prober) probe(target Target) {
+func (p *Prober) probe(rec *record) {
+	target := rec.target
 	url := "http://" + fmt.Sprintf("%s:%d%s", "127.0.0.1", target.HostPort, target.HealthPath)
 	resp, err := p.client.Get(url)
+	if resp != nil {
+		defer resp.Body.Close()
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	rec, exists := p.records[target.PlacementId]
-	if !exists {
+	if p.records[targetKey{target.PlacementId, target.HostPort}] != rec {
 		return
 	}
 	if err != nil || resp.StatusCode != http.StatusOK {

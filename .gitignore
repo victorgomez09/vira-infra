@@ -1,2 +1,6 @@
 target/
 bin/
+/control-plane.db*
+.env
+.env.*
+!.env.example

@@ -66,10 +66,10 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
   - [X] **Limpieza de huérfanos:** Detener y borrar cualquier contenedor con `paas.managed=true` cuyo `placement_id` ya no exista en la lista deseada, limpiando sus secretos en `/dev/shm`.
   - [X] **Creación de faltantes:** Si un `Placement` deseado no tiene contenedor en Docker, comprobar el *backoff*, descargar imagen, preparar secretos y arrancarlo.
   - [X] **Auto-reparación (Self-Healing):** Si un contenedor está en estado `exited` o `dead`, eliminarlo y recrearlo respetando el *backoff*.
-  - [X] **Rolling Update sin caída (`observed_config_version != spec.config_version`):**
+  - [X] **Rolling Update local (`observed_config_version != spec.config_version`):**
     - [X] Levantar la nueva versión (`v_new`) en paralelo manteniendo viva `v_old`.
     - [X] Esperar a que `HealthProber` reporte `"healthy"` para `v_new`.
-    - [X] Esperar 3 segundos de gracia para que el proxy actualice rutas, detener `v_old` y limpiar sus secretos antiguos.
+    - [X] Esperar una breve pausa, detener `v_old` y limpiar sus secretos antiguos. Esto no coordina el tráfico con un proxy ni garantiza disponibilidad.
 - [X] Implementar `BuildObservedPlacements(ctx context.Context) []*pb.Placement` combinando estado de Docker, métricas puntualizadas y resultado de `HealthProber`.
 
 ---
@@ -85,7 +85,7 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
   - [X] **Goroutine receptora:** Escuchar mensajes `ControlToAgent`:
     - [X] Si llega `DesiredStateUpdate`, actualizar el estado deseado en el `Reconciler` y disparar reconciliación inmediata.
     - [X] Si llega `LogStreamCommand`, iniciar o cancelar con `context.WithCancel` la goroutine de `StreamLogs` para ese `placement_id`.
-  - [X] **Reconexión automática:** Si el stream se corta, cancelar las goroutines de red, esperar con backoff y volver a conectar sin interrumpir los contenedores en ejecución.
+  - [X] **Reconexión automática:** Si el stream se corta, cancelar las goroutines de red y volver a conectar con backoff. Con `SELF_FENCING=true`, el agente intenta detener todos los contenedores gestionados antes de reconectar.
 
 ---
 
@@ -95,41 +95,188 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
 
 # CONTROL PLANE
 
-## Fase 1: Almacenamiento SQLite WAL y Migraciones (`database/migrations` + `internal/master/store`)
-- [ ] Configurar conexión SQLite en `config/database.go` con `SetMaxOpenConns(1)` para serializar escrituras y evitar bloqueos `SQLITE_BUSY` entre HTTP y heartbeats gRPC.
-- [ ] Aplicar pragmas de resiliencia al abrir la base de datos: `PRAGMA journal_mode=WAL;`, `PRAGMA synchronous=NORMAL;` y `PRAGMA foreign_keys=ON;`.
-- [ ] Crear las migraciones en `database/migrations/` para las 5 tablas clave:
-  - [ ] `nodes`: `id`, `hostname`, `wg_ip`, `arch` (`amd64`/`arm64`), `status` (`online`/`offline`), métricas (`cpu_cores`, `cpu_used`, `ram_total_mb`, `ram_free_mb`, `disk_free_gb`, `temp_celsius`) y `last_heartbeat_at`.
-  - [ ] `apps`: `id`, `slug`, `image`, `target_arch`, `desired_replicas`, `min_replicas`, `max_replicas`, `target_cpu_percent`, `internal_port`, `health_path`, `cpu_millicores`, `memory_bytes`, `config_version`, `env_json`, `volumes_json`.
-  - [ ] `app_secrets`: `id`, `app_id`, `filename`, `mount_path`, `encrypted_content` (cifrado ChaCha20-Poly1305).
-  - [ ] `placements`: `id`, `app_id`, `node_id`, `config_version`, `observed_config_version`, `state`, `health_status`, `host_port`, `cpu_percent`, `memory_mb`, `error_message`.
-  - [ ] `routes`: `hostname`, `app_id`, `tls_enabled`.
-- [ ] Implementar repositorio en `internal/master/store` usando `*sql.DB` estándar para que tanto el Hub gRPC como el Scheduler operen con transacciones atómicas sin acoplarse al ORM.
+## Fases 1 y 2: SQLite y sincronización de agentes
 
----
+El control plane vive en `cmd/control-plane` y comparte `internal/controlplane` entre Gin (REST) y gRPC. SQLite usa WAL y una conexión para serializar escrituras.
 
-## Fase 2: Hub gRPC y Sincronización Multi-Nodo (`internal/master/hub`)
-- [ ] Implementar `pb.ClusterControlServer` (`StreamSync` y `WatchRoutes`) con mapas concurrentes (`agentStreams`, `proxyStreams`, `logSubscribers`).
-- [ ] Validar `JOIN_TOKEN` en el `Handshake`, registrar nodo (`wg_ip`, `arch`, `online`) y despachar al instante su `DesiredStateUpdate` desde SQLite (recuperación idempotente ante caídas del maestro y limpieza de *split-brain*).
-- [ ] Procesar `Heartbeat` actualizando métricas y estado observado de cada `Placement`, notificando a `WatchRoutes` si cambian puertos o salud.
-- [ ] Exponer `NotifyNode(nodeID)`, `SetLogStream(nodeID, placementID, active)` y `BroadcastRoutes()`.
+1. En el control plane, configura `API_TOKEN` y `JOIN_TOKEN` con valores fuertes y distintos y ejecuta `go run ./cmd/control-plane`. Puedes exportarlos o copiar `.env.example` a `.env` en el directorio desde el que arrancas el proceso, protegerlo con `chmod 600 .env` y editarlo. El archivo `.env` es opcional, está excluido de Git y un archivo mal formado impide arrancar. Las variables del proceso prevalecen sobre el archivo, incluso si están vacías; una dirección o ruta vacía utiliza su valor por defecto. Por defecto, REST escucha en `127.0.0.1:8080`, gRPC en `127.0.0.1:50051` y SQLite guarda los datos en `control-plane.db`. Se pueden cambiar con `HTTP_ADDR`, `GRPC_ADDR` y `SQLITE_PATH`.
+2. Para agentes remotos, pon `GRPC_ADDR` en la IP WireGuard del control plane y limita el puerto a esa red. gRPC no añade TLS. Mantén REST en loopback o detrás de un proxy HTTPS; la API permite ejecutar workloads y debe reservarse para administradores de confianza.
+3. En el nodo con Docker, exporta `CONTROL_PLANE_ADDR` (IP WireGuard del control plane y puerto), el mismo `JOIN_TOKEN` y `WG_IP` (IP WireGuard del nodo). Ejecuta `go run ./cmd/agent`. `DATA_DIR` guarda la identidad persistente y por defecto es `/var/lib/paas`.
+
+| REST | Operación |
+| --- | --- |
+| `GET /healthz` | Comprueba disponibilidad de SQLite; no requiere token. |
+| `GET /api/v1/nodes` | Nodos, métricas y último heartbeat; muestra `offline` tras 15 s sin contacto. |
+| `GET /api/v1/nodes/:nodeID/placements` | Revisión y configuración deseada junto con el último estado observado. |
+| `PUT /api/v1/nodes/:nodeID/placements` | Reemplaza la lista de placements manuales de un nodo. No modifica los gestionados por una app. |
+| `GET /api/v1/apps` | Lista las apps, sus réplicas y los nombres y rutas de montaje de sus secretos. |
+| `POST /api/v1/apps` | Crea una app y sus réplicas. |
+| `GET`, `PUT`, `DELETE /api/v1/apps/:appID` | Consulta, actualiza o elimina una app. |
+
+Las rutas `/api/v1` requieren `Authorization: Bearer <API_TOKEN>`. Ejemplo de asignación, usando un identificador de `GET /api/v1/nodes`:
+
+```sh
+curl -X PUT "http://127.0.0.1:8080/api/v1/nodes/$NODE_ID/placements" \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"placements":[{"placement_id":"web-1","app_id":"web","spec":{"app_slug":"web","image":"nginx:1.28","config_version":1,"internal_port":80}}]}'
+```
+
+Usa `{"placements":[]}` para retirar las asignaciones manuales del nodo. Incrementa `config_version` cuando cambies la configuración de una réplica manual existente. El agente recibe la lista inmediatamente al registrarse o reconectar y, si está conectado, recoge cambios con el siguiente heartbeat (cada 5 s). Sus reportes no modifican la configuración deseada.
+
+### Aplicaciones, réplicas y secretos
+
+SQLite ejecuta al arrancar las migraciones versionadas de `internal/controlplane/migrations`. Las bases existentes conservan sus nodos y placements manuales; haz una copia de seguridad antes de actualizar una instalación.
+
+Elige un `node_id` registrado para cada réplica. Los `placement_id` son únicos en todo el clúster:
+
+```sh
+curl -X POST http://127.0.0.1:8080/api/v1/apps \
+  -H "Authorization: Bearer $API_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "slug": "web", "image": "nginx:1.28", "internal_port": 80,
+    "health_path": "/", "cpu_millicores": 250, "memory_bytes": 67108864,
+    "replicas": [
+      {"placement_id": "web-a", "node_id": "node-a"},
+      {"placement_id": "web-b", "node_id": "node-b"}
+    ]
+  }'
+```
+
+`PUT` reemplaza la configuración y la lista de réplicas e incrementa automáticamente `config_version`. Envía `"replicas":[]` para retirar todas las réplicas sin borrar la app. Si omites `secrets` se conservan; `"secrets":[]` los elimina. Cada elemento de `secrets` acepta `filename`, `mount_path` absoluto y `content_base64`. Base64 es solo el formato de entrada: SQLite guarda el contenido cifrado con AES-256-GCM. REST solo muestra el nombre y la ruta de montaje. No uses `env_vars` para secretos.
+
+Configura `APP_SECRETS_KEY` con 32 bytes en base64 (por ejemplo, generados con `openssl rand -base64 32`), mantenla fuera de SQLite y conserva una copia segura. Para asignar una app con secretos, provisiona cada nodo en `NODE_TOKENS` como un objeto JSON `{"node_id":"token-único-del-nodo"}`. Usa tokens aleatorios de al menos 32 caracteres (por ejemplo, `openssl rand -hex 32`) y configura el `JOIN_TOKEN` de cada agente con su token individual; el `JOIN_TOKEN` compartido del control plane ya no autentica esos nodos. Puedes obtener el ID registrando primero el nodo sin secretos o provisionar `<DATA_DIR>/node_id` explícitamente antes de arrancarlo. Los secretos se transmiten al agente únicamente por el gRPC privado de WireGuard y se montan como archivos de solo lectura.
+
+En `internal/controlplane`, `server.go` conecta Gin y gRPC con los servicios de nodos, placements, apps y secretos en `services/`. Los repositorios SQLite están en `repository/`, los modelos y errores compartidos en `models/`, la configuración en `config/` y las migraciones en `migrations/`. El planificador y la coordinación de rutas permanecen en el paquete raíz porque comparten transacciones SQLite.
+
+Para verificar la reconciliación local y el control plane, ejecuta `go test ./internal/agent/health ./internal/agent/reconciler ./internal/controlplane`. Las pruebas ejercitan la recuperación tras la caída de un contenedor, el reemplazo solo cuando la nueva versión está sana, y la publicación de estados observados por gRPC y REST con SQLite real. La prueba del reconciliador simula Docker; no hace falta levantar un daemon para este comando.
+
+Si una réplica estable pasa a `unhealthy`, el agente intenta eliminar el contenedor y lo recrea tras el periodo de espera de reintento. No crea otro si Docker no confirma la eliminación. Durante un rolling update se conserva la versión anterior hasta que la nueva esté sana o expire el plazo del despliegue.
+
+### Planificación y autoescalado experimentales
+
+Para activar la planificación automática de una aplicación, envía `autoscaling` en lugar de `replicas`:
+
+```json
+{
+  "slug": "web", "image": "nginx:1.28", "internal_port": 80,
+  "health_path": "/", "cpu_millicores": 500, "memory_bytes": 67108864,
+  "target_arch": "amd64",
+  "autoscaling": {"min_replicas": 2, "max_replicas": 5, "target_cpu_percent": 70}
+}
+```
+
+El ejemplo es el cuerpo de `POST /api/v1/apps`. `target_arch` es opcional; se admiten `amd64` y `arm64`. Los límites de la política son 1–100 réplicas y 1–100 % de CPU. `desired_replicas` es de solo lectura. El modo manual o automático se fija al crear la aplicación.
+
+El scheduler evalúa cada 5 s; solo asigna nodos online con métricas, capacidad, token individual en `NODE_TOKENS` y `SELF_FENCING=true` en el agente. Distribuye réplicas entre nodos cuando puede. El autoescalado requiere muestras válidas de todas las réplicas sanas y actuales; normaliza la CPU al límite `cpu_millicores` y aplica 60 s de espera entre subidas y 180 s entre bajadas. Sin capacidad, quedan menos réplicas ejecutándose que las deseadas.
+
+Tras 60 s sin heartbeat se intenta reasignar una réplica. El agente con self-fencing intenta detener **todos** sus contenedores gestionados al perder el control plane y antes de reconectar. Esto es **best effort**: si el agente o Docker falla, o el nodo queda aislado, pueden existir réplicas duplicadas y no es seguro para cargas que requieren exclusión estricta. El self-fencing está desactivado por defecto.
+
+Las actualizaciones automáticas conservan revisiones y secretos cifrados históricos y avanzan una réplica cada vez. Las revisiones históricas aún no se eliminan automáticamente.
+
+### Rutas y TLS con un proxy externo
+
+Se admite una instancia externa de **Traefik o Caddy**, seleccionada al arrancar el control plane con `ROUTE_PROXY=traefik` o `ROUTE_PROXY=caddy`. Añade `"domain":"app.example.com"` al JSON de la aplicación para publicarla. El dominio debe ser único, estar en minúsculas y no puede modificarse ni eliminarse después de activar la ruta. Los nodos de aplicaciones con dominio deben tener el agente actualizado, `SELF_FENCING=true` y un token individual.
+
+El proxy debe poder acceder a los puertos publicados de los contenedores en las IP WireGuard de los nodos. Configura el DNS del dominio hacia el proxy, abre los puertos necesarios para HTTPS y el desafío ACME, y conserva el almacenamiento de certificados del proxy. El proxy obtiene y renueva los certificados; el control plane no guarda claves TLS.
+
+Configura `PROXY_API_URL` con la URL privada de la API de la **misma instancia** que atiende el tráfico. Solo se permite HTTP en loopback; para acceso remoto usa HTTPS y `PROXY_API_TOKEN`, a través de un frontal autenticado que proteja la API administrativa. No expongas directamente ninguna API administrativa a Internet. La coordinación no admite varias instancias de proxy o un balanceador delante de ellas.
+
+#### Traefik
+
+Configura en Traefik un entry point TLS y un resolvedor ACME, por ejemplo `websecure` y `le`. Habilita su API de lectura en una interfaz privada y su proveedor HTTP, con un token aleatorio de al menos 32 caracteres:
+
+```yaml
+providers:
+  http:
+    endpoint: "https://control-plane.example.net/internal/traefik"
+    pollInterval: 5s
+    headers:
+      Authorization: "Bearer <TRAEFIK_PROVIDER_TOKEN>"
+```
+
+La URL del proveedor debe ir por HTTPS o por un túnel privado de confianza; el endpoint incluye direcciones internas de los backends. Configura además en el control plane `TRAEFIK_PROVIDER_TOKEN`, `TRAEFIK_CERT_RESOLVER=le`, `TRAEFIK_ENTRYPOINT=websecure` y `PROXY_API_URL` apuntando a la API de esa instancia. Traefik debe tener definidos por separado el entry point, el resolvedor ACME y su almacenamiento persistente. El control plane comprueba en `/api/http/routers` y `/api/http/services` que Traefik haya aplicado la ruta antes de autorizar la retirada de un backend.
+
+#### Caddy
+
+Configura un servidor HTTPS de Caddy con un `@id` y un array de rutas, por ejemplo:
+
+```json
+{"admin":{"listen":"127.0.0.1:2019"},"apps":{"http":{"servers":{"ingress":{"@id":"vira-ingress","listen":[":443"],"routes":[]}}}}}
+```
+
+En el control plane configura `PROXY_API_URL=http://127.0.0.1:2019` y `CADDY_SERVER_ID=vira-ingress`. Si están en máquinas distintas, protege la API con HTTPS y autenticación y configura `PROXY_API_TOKEN`. Caddy debe mantener habilitado Automatic HTTPS. El control plane actualiza únicamente las rutas de sus aplicaciones, preserva las demás y utiliza `ETag`/`If-Match` para no sobrescribir cambios concurrentes.
+
+Reserva los identificadores Caddy `vira-<app_id>` para estas rutas y no configures el mismo dominio en otro proveedor o router del proxy. Se rechazan coincidencias explícitas con hosts de rutas ajenas de Caddy. Restringe por firewall el acceso a los puertos de los contenedores a la red privada del proxy.
+
+El agente anuncia por separado el backend anterior y el nuevo. Cuando el nuevo está sano, el control plane cambia la ruta y espera confirmación del proxy antes de autorizar la retirada del antiguo. Si el nuevo falla, restaura la ruta anterior y espera confirmación antes de retirarlo. El escalado hacia abajo y la eliminación también retiran primero la ruta; después esperan 15 s antes de detener el contenedor. `DELETE` de una app con dominio responde `202` y `GET` muestra `deleting: true` hasta finalizar. Si el proxy falla, estas operaciones permanecen pendientes y se reintentan.
+
+El drenaje es limitado a 15 s: conexiones de larga duración pueden interrumpirse. La confirmación del proxy no demuestra que ACME haya emitido el certificado ni garantiza disponibilidad durante fallos simultáneos, particiones o failover best effort. Consulta los logs del control plane y del proxy para detectar fallos de configuración o certificados. Las pruebas incluyen proxies reales aislados (`VIRA_PROXY_INTEGRATION=1 go test ./internal/controlplane -run '^TestRealProxyIntegration$'`), pero no un clúster real de varios agentes.
+
+### Laboratorio automatizado con dos nodos y Caddy
+
+Los scripts de `scripts/lab/` son **solo para un entorno de pruebas dedicado**. Necesitas tres máquinas o VM: un control plane y dos nodos, con el repositorio y la versión de Go indicada en `go.mod`; Docker accesible en cada máquina; y `python3`, `flock`, `openssl` y `curl` en el control plane. Los nodos también necesitan `python3` y `flock`. Se descargarán las imágenes de Caddy y nginx si faltan.
+
+**Cada nodo debe tener un daemon Docker exclusivo para el laboratorio, sin otro agente ni contenedores gestionados.** `SELF_FENCING=true` puede detener *todos* los contenedores con `paas.managed=true` de ese daemon, incluso si pertenecen a otra instalación. El script comprueba la etiqueta antes de arrancar, pero no puede detectar todos los agentes ni impedir carreras con otros procesos. No ejecutes dos agentes contra el mismo daemon.
+
+Configura previamente WireGuard y las rutas y firewalls entre las tres máquinas. Los siguientes ejemplos usan `10.99.0.1` para el control plane y `10.99.0.2`/`10.99.0.3` para los nodos: sustitúyelos por tus IP reales. Deben estar accesibles gRPC en `10.99.0.1:15051` desde los nodos y los puertos efímeros TCP publicados por Docker en las IP de los nodos desde el proxy. El control plane reserva localmente `127.0.0.1:18080` (REST), `127.0.0.1:12019` (administración Caddy) y `127.0.0.1:18443` (HTTPS). No expongas REST ni la administración del proxy.
+
+En el control plane, ejecuta las pruebas locales y crea el laboratorio:
+
+```bash
+./scripts/lab/tests.sh
+# Opcional: también prueba Caddy y Traefik reales en contenedores aislados.
+./scripts/lab/tests.sh --proxies
+./scripts/lab/control-plane.sh init 10.99.0.1
+# Sustituye por el directorio exacto mostrado por init:
+LAB=/tmp/vira-lab.REEMPLAZAR
+./scripts/lab/control-plane.sh run "$LAB"
+```
+
+Deja esa terminal abierta. `init` genera un directorio privado con SQLite, claves, tokens y datos de Caddy; no lo compartas ni lo subas a Git. Copia **solo** `node-1.token` al primer nodo y `node-2.token` al segundo por un canal seguro, por ejemplo `scp` sobre SSH; no pegues los tokens en chats ni argumentos de comandos. En cada VM, desde el repositorio, ajusta la ruta al token transferido y ejecútalo en su propia terminal:
+
+```bash
+# Nodo 1
+chmod 600 /ruta/privada/node-1.token
+VIRA_LAB_ISOLATED_DOCKER=1 ./scripts/lab/agent.sh node-1 10.99.0.1 10.99.0.2 /ruta/privada/node-1.token "$HOME/vira-lab-node-1"
+
+# Nodo 2, en la otra VM
+chmod 600 /ruta/privada/node-2.token
+VIRA_LAB_ISOLATED_DOCKER=1 ./scripts/lab/agent.sh node-2 10.99.0.1 10.99.0.3 /ruta/privada/node-2.token "$HOME/vira-lab-node-2"
+```
+
+El último argumento debe ser un directorio nuevo cuyo padre ya exista. El script conserva la identidad del nodo en ese directorio para poder reiniciarlo. Si encuentra contenedores gestionados, se detiene sin modificarlos: inspecciónalos manualmente y no compartas ese daemon. Cada nodo debe tener capacidad para al menos dos réplicas y el solapamiento temporal de una actualización.
+
+En otra terminal del control plane:
+
+```bash
+LAB=/tmp/vira-lab.REEMPLAZAR
+./scripts/lab/exercise.sh "$LAB"
+```
+
+El ejercicio espera ambos nodos, crea una app nginx única con dos réplicas y una marca **ficticia** en un archivo secreto, comprueba distribución, salud, ausencia del contenido en REST y HTTPS validando la CA local de Caddy. Actualiza la imagen y observa el rollout; genera carga HTTPS, comprueba que sube a al menos tres réplicas y que luego baja a dos. Después pide detener y reiniciar manualmente un agente para verificar failover y reconexión. Finalmente elimina únicamente la app creada y espera su borrado asíncrono. La observación periódica del rollout no prueba ausencia de interrupciones entre muestras.
+
+La prueba completa puede tardar varios minutos: el failover espera unos 60 s y la bajada de escala al menos 180 s desde el último cambio. Una máquina sin capacidad o carga suficiente provocará un error, no un éxito simulado. Para una ejecución parcial usa `--skip-scaling` y/o `--skip-failover`; el script indica las fases omitidas. El failover completo requiere una terminal interactiva. Es **best effort**, no garantiza exclusión ante particiones y no equivale al comportamiento de producción de Kubernetes o Swarm.
+
+Si una prueba falla, conserva la app e imprime su ID y slug para diagnóstico; revisa los logs de ambas terminales y la API. Si la creación falla antes de recibir respuesta, busca el slug indicado. Al terminar, detén los agentes con Ctrl+C y espera a que finalice su self-fencing; después detén el control plane con Ctrl+C. El script detiene solo su proceso y su contenedor Caddy. Los datos, credenciales, CA y binarios del laboratorio se conservan en `LAB`, y los datos de identidad en los nodos; elimínalos manualmente cuando ya no los necesites, tras verificar sus rutas. El TLS de este laboratorio usa una CA local, no prueba ACME público.
 
 ---
 
 ## Fase 3: Planificador Distribuido Multi-Nodo (`internal/master/scheduler`)
 - [ ] Implementar bucle reactivo disparado por canal `reconcileCh` (buffer `1`) y ticker cada `5s`.
-- [ ] **Failover:** Marcar `"offline"` nodos sin heartbeat en más de `15s` y eliminar sus `placements` para reprogramarlos en nodos sanos.
-- [ ] **Filtering + Scoring:** Descartar nodos `"offline"`, incompatibles en `arch`, con `temp_celsius > 80.0` o sin RAM libre; puntuar mejor nodos descargados y penalizar nodos que ya ejecuten réplicas de esa misma `app_id`.
+- [x] **Failover best effort:** considerar nodos offline tras 15 s y reasignar tras 60 s, sujeto a capacidad y a las limitaciones de self-fencing anteriores.
+- [x] **Filtering + Scoring:** filtrar nodos incompatibles o sin capacidad y distribuir réplicas entre nodos.
 
 ---
 
 ## Fase 4: Auto-Escalado Horizontal — HPA (`internal/master/autoscaler`)
-- [ ] Evaluar cada `15s` la media de `cpu_percent` de réplicas `"healthy"` aplicando `ceil(current * (avgCPU / targetCPU))` dentro de `[min_replicas, max_replicas]` con *cooldown* (`60s` subida / `180s` bajada) y señal a `reconcileCh`.
+- [x] Evaluar CPU válida de réplicas sanas cada 5 s, con límites y *cooldown* de 60 s de subida / 180 s de bajada.
+- [x] Calcular la CPU de contenedores con diferencias entre muestras de Docker y señalar si la muestra es válida (`cpu_sample_valid`). La primera muestra, o una muestra con contadores inválidos, no debe usarse para escalar.
 
 ---
 
-## Fase 5: Inyección en Laravel Go, Controladores y Tiempo Real (`services/`, `app/Http/`, `routes/`)
-- [ ] Registrar `Store`, `Hub`, `Scheduler` y `reconcileCh` dentro de `services/services.go` para inyección explícita en los controladores.
-- [ ] Arrancar el servidor gRPC (`:50051`) en una goroutine paralela durante el inicio de la aplicación junto con el servidor HTTP de Laravel Go (`:8080`).
-- [ ] Crear controladores híbridos (JSON para CLI / Inertia + Svelte para panel web) para nodos, apps, escalado, secretos y rutas, enviando señal a `reconcileCh` tras cada mutación en SQLite.
-- [ ] Implementar endpoint de logs en vivo (`SSE` o `Reverb`) suscrito a `hub.logSubscribers` con limpieza automática al cerrar conexión.
+## Fase 5: Administración y tiempo real
+- [x] Añadir apps, asignación manual de réplicas y secretos cifrados.
+- [x] Configurar dominios en apps y publicar rutas a Traefik o Caddy.
+- [ ] Implementar logs en vivo y sus comandos gRPC.

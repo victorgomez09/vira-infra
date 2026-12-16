@@ -98,19 +98,24 @@ func (x *Placement) GetStatus() *PlacementStatus {
 }
 
 type PlacementSpec struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	AppSlug       string                 `protobuf:"bytes,1,opt,name=app_slug,json=appSlug,proto3" json:"app_slug,omitempty"`
-	Image         string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"`
-	ConfigVersion uint32                 `protobuf:"varint,3,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
-	InternalPort  uint32                 `protobuf:"varint,4,opt,name=internal_port,json=internalPort,proto3" json:"internal_port,omitempty"`
-	HealthPath    string                 `protobuf:"bytes,5,opt,name=health_path,json=healthPath,proto3" json:"health_path,omitempty"`
-	CpuMillicores uint64                 `protobuf:"varint,6,opt,name=cpu_millicores,json=cpuMillicores,proto3" json:"cpu_millicores,omitempty"`
-	MemoryBytes   uint64                 `protobuf:"varint,7,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
-	EnvVars       map[string]string      `protobuf:"bytes,8,rep,name=env_vars,json=envVars,proto3" json:"env_vars,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // Variables de entorno inyectadas en RAM
-	SecretFiles   []*SecretFile          `protobuf:"bytes,9,rep,name=secret_files,json=secretFiles,proto3" json:"secret_files,omitempty"`                                                               // Archivos montados en /dev/shm (tmpfs)
-	Volumes       []*VolumeMount         `protobuf:"bytes,10,rep,name=volumes,proto3" json:"volumes,omitempty"`                                                                                         // Volúmenes montados en el contenedor
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state                    protoimpl.MessageState `protogen:"open.v1"`
+	AppSlug                  string                 `protobuf:"bytes,1,opt,name=app_slug,json=appSlug,proto3" json:"app_slug,omitempty"`
+	Image                    string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"`
+	ConfigVersion            uint32                 `protobuf:"varint,3,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	InternalPort             uint32                 `protobuf:"varint,4,opt,name=internal_port,json=internalPort,proto3" json:"internal_port,omitempty"`
+	HealthPath               string                 `protobuf:"bytes,5,opt,name=health_path,json=healthPath,proto3" json:"health_path,omitempty"`
+	CpuMillicores            uint64                 `protobuf:"varint,6,opt,name=cpu_millicores,json=cpuMillicores,proto3" json:"cpu_millicores,omitempty"`
+	MemoryBytes              uint64                 `protobuf:"varint,7,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	EnvVars                  map[string]string      `protobuf:"bytes,8,rep,name=env_vars,json=envVars,proto3" json:"env_vars,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"` // Variables de entorno inyectadas en RAM
+	SecretFiles              []*SecretFile          `protobuf:"bytes,9,rep,name=secret_files,json=secretFiles,proto3" json:"secret_files,omitempty"`                                                               // Archivos montados en /dev/shm (tmpfs)
+	Volumes                  []*VolumeMount         `protobuf:"bytes,10,rep,name=volumes,proto3" json:"volumes,omitempty"`                                                                                         // Volúmenes montados en el contenedor
+	RouteManaged             bool                   `protobuf:"varint,11,opt,name=route_managed,json=routeManaged,proto3" json:"route_managed,omitempty"`
+	RouteApprovedContainerId string                 `protobuf:"bytes,12,opt,name=route_approved_container_id,json=routeApprovedContainerId,proto3" json:"route_approved_container_id,omitempty"`
+	RouteRejectedContainerId string                 `protobuf:"bytes,13,opt,name=route_rejected_container_id,json=routeRejectedContainerId,proto3" json:"route_rejected_container_id,omitempty"`
+	RouteApprovedRequestId   string                 `protobuf:"bytes,14,opt,name=route_approved_request_id,json=routeApprovedRequestId,proto3" json:"route_approved_request_id,omitempty"`
+	RouteRejectedRequestId   string                 `protobuf:"bytes,15,opt,name=route_rejected_request_id,json=routeRejectedRequestId,proto3" json:"route_rejected_request_id,omitempty"`
+	unknownFields            protoimpl.UnknownFields
+	sizeCache                protoimpl.SizeCache
 }
 
 func (x *PlacementSpec) Reset() {
@@ -213,6 +218,41 @@ func (x *PlacementSpec) GetVolumes() []*VolumeMount {
 	return nil
 }
 
+func (x *PlacementSpec) GetRouteManaged() bool {
+	if x != nil {
+		return x.RouteManaged
+	}
+	return false
+}
+
+func (x *PlacementSpec) GetRouteApprovedContainerId() string {
+	if x != nil {
+		return x.RouteApprovedContainerId
+	}
+	return ""
+}
+
+func (x *PlacementSpec) GetRouteRejectedContainerId() string {
+	if x != nil {
+		return x.RouteRejectedContainerId
+	}
+	return ""
+}
+
+func (x *PlacementSpec) GetRouteApprovedRequestId() string {
+	if x != nil {
+		return x.RouteApprovedRequestId
+	}
+	return ""
+}
+
+func (x *PlacementSpec) GetRouteRejectedRequestId() string {
+	if x != nil {
+		return x.RouteRejectedRequestId
+	}
+	return ""
+}
+
 type PlacementStatus struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId           string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
@@ -222,7 +262,13 @@ type PlacementStatus struct {
 	HostPort              uint32                 `protobuf:"varint,5,opt,name=host_port,json=hostPort,proto3" json:"host_port,omitempty"`            // Puerto efímero asignado por Docker en el nodo
 	CpuPercent            float32                `protobuf:"fixed32,6,opt,name=cpu_percent,json=cpuPercent,proto3" json:"cpu_percent,omitempty"`
 	MemoryMb              uint64                 `protobuf:"varint,7,opt,name=memory_mb,json=memoryMb,proto3" json:"memory_mb,omitempty"`
-	ErrorMessage          string                 `protobuf:"bytes,8,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"` // Mensaje de error en caso de fallo del contenedor
+	ErrorMessage          string                 `protobuf:"bytes,8,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`          // Mensaje de error en caso de fallo del contenedor
+	CpuSampleValid        bool                   `protobuf:"varint,9,opt,name=cpu_sample_valid,json=cpuSampleValid,proto3" json:"cpu_sample_valid,omitempty"` // true cuando cpu_percent se calculó con dos muestras válidas
+	RolloutInProgress     bool                   `protobuf:"varint,10,opt,name=rollout_in_progress,json=rolloutInProgress,proto3" json:"rollout_in_progress,omitempty"`
+	PreviousBackends      []*BackendStatus       `protobuf:"bytes,11,rep,name=previous_backends,json=previousBackends,proto3" json:"previous_backends,omitempty"`
+	RollbackContainerId   string                 `protobuf:"bytes,12,opt,name=rollback_container_id,json=rollbackContainerId,proto3" json:"rollback_container_id,omitempty"`
+	ReadyRequestId        string                 `protobuf:"bytes,13,opt,name=ready_request_id,json=readyRequestId,proto3" json:"ready_request_id,omitempty"`
+	RollbackRequestId     string                 `protobuf:"bytes,14,opt,name=rollback_request_id,json=rollbackRequestId,proto3" json:"rollback_request_id,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -313,6 +359,116 @@ func (x *PlacementStatus) GetErrorMessage() string {
 	return ""
 }
 
+func (x *PlacementStatus) GetCpuSampleValid() bool {
+	if x != nil {
+		return x.CpuSampleValid
+	}
+	return false
+}
+
+func (x *PlacementStatus) GetRolloutInProgress() bool {
+	if x != nil {
+		return x.RolloutInProgress
+	}
+	return false
+}
+
+func (x *PlacementStatus) GetPreviousBackends() []*BackendStatus {
+	if x != nil {
+		return x.PreviousBackends
+	}
+	return nil
+}
+
+func (x *PlacementStatus) GetRollbackContainerId() string {
+	if x != nil {
+		return x.RollbackContainerId
+	}
+	return ""
+}
+
+func (x *PlacementStatus) GetReadyRequestId() string {
+	if x != nil {
+		return x.ReadyRequestId
+	}
+	return ""
+}
+
+func (x *PlacementStatus) GetRollbackRequestId() string {
+	if x != nil {
+		return x.RollbackRequestId
+	}
+	return ""
+}
+
+type BackendStatus struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
+	ConfigVersion uint32                 `protobuf:"varint,2,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
+	HostPort      uint32                 `protobuf:"varint,3,opt,name=host_port,json=hostPort,proto3" json:"host_port,omitempty"`
+	HealthStatus  string                 `protobuf:"bytes,4,opt,name=health_status,json=healthStatus,proto3" json:"health_status,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *BackendStatus) Reset() {
+	*x = BackendStatus{}
+	mi := &file_cluster_v1_workload_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *BackendStatus) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*BackendStatus) ProtoMessage() {}
+
+func (x *BackendStatus) ProtoReflect() protoreflect.Message {
+	mi := &file_cluster_v1_workload_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use BackendStatus.ProtoReflect.Descriptor instead.
+func (*BackendStatus) Descriptor() ([]byte, []int) {
+	return file_cluster_v1_workload_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *BackendStatus) GetContainerId() string {
+	if x != nil {
+		return x.ContainerId
+	}
+	return ""
+}
+
+func (x *BackendStatus) GetConfigVersion() uint32 {
+	if x != nil {
+		return x.ConfigVersion
+	}
+	return 0
+}
+
+func (x *BackendStatus) GetHostPort() uint32 {
+	if x != nil {
+		return x.HostPort
+	}
+	return 0
+}
+
+func (x *BackendStatus) GetHealthStatus() string {
+	if x != nil {
+		return x.HealthStatus
+	}
+	return ""
+}
+
 type SecretFile struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Filename      string                 `protobuf:"bytes,1,opt,name=filename,proto3" json:"filename,omitempty"`
@@ -324,7 +480,7 @@ type SecretFile struct {
 
 func (x *SecretFile) Reset() {
 	*x = SecretFile{}
-	mi := &file_cluster_v1_workload_proto_msgTypes[3]
+	mi := &file_cluster_v1_workload_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -336,7 +492,7 @@ func (x *SecretFile) String() string {
 func (*SecretFile) ProtoMessage() {}
 
 func (x *SecretFile) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_workload_proto_msgTypes[3]
+	mi := &file_cluster_v1_workload_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -349,7 +505,7 @@ func (x *SecretFile) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use SecretFile.ProtoReflect.Descriptor instead.
 func (*SecretFile) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_workload_proto_rawDescGZIP(), []int{3}
+	return file_cluster_v1_workload_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *SecretFile) GetFilename() string {
@@ -384,7 +540,7 @@ type VolumeMount struct {
 
 func (x *VolumeMount) Reset() {
 	*x = VolumeMount{}
-	mi := &file_cluster_v1_workload_proto_msgTypes[4]
+	mi := &file_cluster_v1_workload_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -396,7 +552,7 @@ func (x *VolumeMount) String() string {
 func (*VolumeMount) ProtoMessage() {}
 
 func (x *VolumeMount) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_workload_proto_msgTypes[4]
+	mi := &file_cluster_v1_workload_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -409,7 +565,7 @@ func (x *VolumeMount) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use VolumeMount.ProtoReflect.Descriptor instead.
 func (*VolumeMount) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_workload_proto_rawDescGZIP(), []int{4}
+	return file_cluster_v1_workload_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *VolumeMount) GetHostPath() string {
@@ -444,7 +600,7 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x06app_id\x18\x02 \x01(\tR\x05appId\x12\x17\n" +
 	"\anode_id\x18\x03 \x01(\tR\x06nodeId\x12-\n" +
 	"\x04spec\x18\x04 \x01(\v2\x19.cluster.v1.PlacementSpecR\x04spec\x123\n" +
-	"\x06status\x18\x05 \x01(\v2\x1b.cluster.v1.PlacementStatusR\x06status\"\xe4\x03\n" +
+	"\x06status\x18\x05 \x01(\v2\x1b.cluster.v1.PlacementStatusR\x06status\"\xfd\x05\n" +
 	"\rPlacementSpec\x12\x19\n" +
 	"\bapp_slug\x18\x01 \x01(\tR\aappSlug\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12%\n" +
@@ -457,10 +613,15 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\benv_vars\x18\b \x03(\v2&.cluster.v1.PlacementSpec.EnvVarsEntryR\aenvVars\x129\n" +
 	"\fsecret_files\x18\t \x03(\v2\x16.cluster.v1.SecretFileR\vsecretFiles\x121\n" +
 	"\avolumes\x18\n" +
-	" \x03(\v2\x17.cluster.v1.VolumeMountR\avolumes\x1a:\n" +
+	" \x03(\v2\x17.cluster.v1.VolumeMountR\avolumes\x12#\n" +
+	"\rroute_managed\x18\v \x01(\bR\frouteManaged\x12=\n" +
+	"\x1broute_approved_container_id\x18\f \x01(\tR\x18routeApprovedContainerId\x12=\n" +
+	"\x1broute_rejected_container_id\x18\r \x01(\tR\x18routeRejectedContainerId\x129\n" +
+	"\x19route_approved_request_id\x18\x0e \x01(\tR\x16routeApprovedRequestId\x129\n" +
+	"\x19route_rejected_request_id\x18\x0f \x01(\tR\x16routeRejectedRequestId\x1a:\n" +
 	"\fEnvVarsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xa7\x02\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd7\x04\n" +
 	"\x0fPlacementStatus\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x126\n" +
 	"\x17observed_config_version\x18\x02 \x01(\rR\x15observedConfigVersion\x12\x14\n" +
@@ -470,7 +631,19 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\vcpu_percent\x18\x06 \x01(\x02R\n" +
 	"cpuPercent\x12\x1b\n" +
 	"\tmemory_mb\x18\a \x01(\x04R\bmemoryMb\x12#\n" +
-	"\rerror_message\x18\b \x01(\tR\ferrorMessage\"a\n" +
+	"\rerror_message\x18\b \x01(\tR\ferrorMessage\x12(\n" +
+	"\x10cpu_sample_valid\x18\t \x01(\bR\x0ecpuSampleValid\x12.\n" +
+	"\x13rollout_in_progress\x18\n" +
+	" \x01(\bR\x11rolloutInProgress\x12F\n" +
+	"\x11previous_backends\x18\v \x03(\v2\x19.cluster.v1.BackendStatusR\x10previousBackends\x122\n" +
+	"\x15rollback_container_id\x18\f \x01(\tR\x13rollbackContainerId\x12(\n" +
+	"\x10ready_request_id\x18\r \x01(\tR\x0ereadyRequestId\x12.\n" +
+	"\x13rollback_request_id\x18\x0e \x01(\tR\x11rollbackRequestId\"\x9b\x01\n" +
+	"\rBackendStatus\x12!\n" +
+	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12%\n" +
+	"\x0econfig_version\x18\x02 \x01(\rR\rconfigVersion\x12\x1b\n" +
+	"\thost_port\x18\x03 \x01(\rR\bhostPort\x12#\n" +
+	"\rhealth_status\x18\x04 \x01(\tR\fhealthStatus\"a\n" +
 	"\n" +
 	"SecretFile\x12\x1a\n" +
 	"\bfilename\x18\x01 \x01(\tR\bfilename\x12\x1d\n" +
@@ -494,26 +667,28 @@ func file_cluster_v1_workload_proto_rawDescGZIP() []byte {
 	return file_cluster_v1_workload_proto_rawDescData
 }
 
-var file_cluster_v1_workload_proto_msgTypes = make([]protoimpl.MessageInfo, 6)
+var file_cluster_v1_workload_proto_msgTypes = make([]protoimpl.MessageInfo, 7)
 var file_cluster_v1_workload_proto_goTypes = []any{
 	(*Placement)(nil),       // 0: cluster.v1.Placement
 	(*PlacementSpec)(nil),   // 1: cluster.v1.PlacementSpec
 	(*PlacementStatus)(nil), // 2: cluster.v1.PlacementStatus
-	(*SecretFile)(nil),      // 3: cluster.v1.SecretFile
-	(*VolumeMount)(nil),     // 4: cluster.v1.VolumeMount
-	nil,                     // 5: cluster.v1.PlacementSpec.EnvVarsEntry
+	(*BackendStatus)(nil),   // 3: cluster.v1.BackendStatus
+	(*SecretFile)(nil),      // 4: cluster.v1.SecretFile
+	(*VolumeMount)(nil),     // 5: cluster.v1.VolumeMount
+	nil,                     // 6: cluster.v1.PlacementSpec.EnvVarsEntry
 }
 var file_cluster_v1_workload_proto_depIdxs = []int32{
 	1, // 0: cluster.v1.Placement.spec:type_name -> cluster.v1.PlacementSpec
 	2, // 1: cluster.v1.Placement.status:type_name -> cluster.v1.PlacementStatus
-	5, // 2: cluster.v1.PlacementSpec.env_vars:type_name -> cluster.v1.PlacementSpec.EnvVarsEntry
-	3, // 3: cluster.v1.PlacementSpec.secret_files:type_name -> cluster.v1.SecretFile
-	4, // 4: cluster.v1.PlacementSpec.volumes:type_name -> cluster.v1.VolumeMount
-	5, // [5:5] is the sub-list for method output_type
-	5, // [5:5] is the sub-list for method input_type
-	5, // [5:5] is the sub-list for extension type_name
-	5, // [5:5] is the sub-list for extension extendee
-	0, // [0:5] is the sub-list for field type_name
+	6, // 2: cluster.v1.PlacementSpec.env_vars:type_name -> cluster.v1.PlacementSpec.EnvVarsEntry
+	4, // 3: cluster.v1.PlacementSpec.secret_files:type_name -> cluster.v1.SecretFile
+	5, // 4: cluster.v1.PlacementSpec.volumes:type_name -> cluster.v1.VolumeMount
+	3, // 5: cluster.v1.PlacementStatus.previous_backends:type_name -> cluster.v1.BackendStatus
+	6, // [6:6] is the sub-list for method output_type
+	6, // [6:6] is the sub-list for method input_type
+	6, // [6:6] is the sub-list for extension type_name
+	6, // [6:6] is the sub-list for extension extendee
+	0, // [0:6] is the sub-list for field type_name
 }
 
 func init() { file_cluster_v1_workload_proto_init() }
@@ -527,7 +702,7 @@ func file_cluster_v1_workload_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cluster_v1_workload_proto_rawDesc), len(file_cluster_v1_workload_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   6,
+			NumMessages:   7,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

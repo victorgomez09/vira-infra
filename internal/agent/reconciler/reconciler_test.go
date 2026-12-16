@@ -17,6 +17,8 @@ import (
 type fakeRuntime struct {
 	containers []runtime.ManagedContainer
 	runErr     error
+	removeErr  error
+	statsErr   error
 	runCalls   int
 	removed    []string
 	nextPort   uint32
@@ -50,6 +52,9 @@ func (f *fakeRuntime) RunContainer(_ context.Context, p *pb.Placement, _ []secre
 
 func (f *fakeRuntime) StopAndRemoveContainer(_ context.Context, id string) error {
 	f.removed = append(f.removed, id)
+	if f.removeErr != nil {
+		return f.removeErr
+	}
 	for i, c := range f.containers {
 		if c.ContainerID == id {
 			f.containers = append(f.containers[:i], f.containers[i+1:]...)
@@ -60,7 +65,7 @@ func (f *fakeRuntime) StopAndRemoveContainer(_ context.Context, id string) error
 }
 
 func (f *fakeRuntime) GetContainerStats(context.Context, string) (float64, uint64, uint64, error) {
-	return f.cpu, f.memBytes, 0, nil
+	return f.cpu, f.memBytes, 0, f.statsErr
 }
 
 func (f *fakeRuntime) has(id string) bool {
@@ -83,6 +88,11 @@ func newFakeProber() *fakeProber {
 }
 
 func (f *fakeProber) Register(t health.Target) { f.registered[t.PlacementId] = t }
+func (f *fakeProber) RegisterIfAbsent(t health.Target) {
+	if _, ok := f.registered[t.PlacementId]; !ok {
+		f.registered[t.PlacementId] = t
+	}
+}
 func (f *fakeProber) Unregister(t health.Target) {
 	delete(f.registered, t.PlacementId)
 	f.unregistered = append(f.unregistered, t.PlacementId)
@@ -151,15 +161,212 @@ func TestSetDesiredStateIsKeyedByPlacementAndDropsRemoved(t *testing.T) {
 	}
 }
 
-func TestOrphanContainerIsRemovedAndUnregistered(t *testing.T) {
+func TestOrphanContainerIsRemovedOnlyAfterInitialSnapshot(t *testing.T) {
 	e := newEnv(t)
+	for _, name := range []string{"gone-v1", "gone-v1-v2"} {
+		if err := os.Mkdir(filepath.Join(e.secrets, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
 	e.rt.containers = []runtime.ManagedContainer{container("c-orphan", "gone", 1, "running", 1111)}
+	e.reconcile()
+	if !e.rt.has("c-orphan") {
+		t.Fatal("container should be kept until the control plane sends the first snapshot")
+	}
+
+	e.desire()
 	e.reconcile()
 	if e.rt.has("c-orphan") {
 		t.Fatal("orphan container should be removed")
 	}
+	if _, err := os.Stat(filepath.Join(e.secrets, "gone-v1")); !os.IsNotExist(err) {
+		t.Fatalf("secrets for the removed replica should be gone, stat returned %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(e.secrets, "gone-v1-v2")); err != nil {
+		t.Fatalf("secrets of a similarly named replica should remain: %v", err)
+	}
 	if len(e.prober.unregistered) != 1 || e.prober.unregistered[0] != "gone" {
 		t.Fatalf("orphan should be unregistered, got %v", e.prober.unregistered)
+	}
+}
+
+func TestFenceStopsContainersAndWaitsForFreshDesiredState(t *testing.T) {
+	e := newEnv(t)
+	e.desire(placement("p1", 1))
+	e.rt.containers = []runtime.ManagedContainer{container("c1", "p1", 1, "running", 5555)}
+	if err := e.r.Fence(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	e.reconcile()
+	if e.rt.has("c1") || e.rt.runCalls != 0 {
+		t.Fatal("fencing must stop the container and prevent restarts without a fresh snapshot")
+	}
+	e.desire(placement("p1", 1))
+	e.reconcile()
+	if e.rt.runCalls != 1 {
+		t.Fatal("a fresh snapshot must resume reconciliation")
+	}
+}
+
+func TestFenceFailureKeepsReconciliationSuspended(t *testing.T) {
+	e := newEnv(t)
+	e.desire(placement("p1", 1))
+	e.rt.containers = []runtime.ManagedContainer{container("c1", "p1", 1, "running", 5555)}
+	e.rt.removeErr = errors.New("docker unavailable")
+	if err := e.r.Fence(t.Context()); err == nil {
+		t.Fatal("fencing must report container removal failures")
+	}
+	e.reconcile()
+	if !e.rt.has("c1") || e.rt.runCalls != 0 {
+		t.Fatal("failed fencing must not restart workloads")
+	}
+	e.rt.removeErr = nil
+	if err := e.r.Fence(t.Context()); err != nil || e.rt.has("c1") {
+		t.Fatalf("fencing retry must remove the container: %v", err)
+	}
+}
+
+func TestRolloutPreservesOldSecretsWhenDockerCannotRemoveOldContainer(t *testing.T) {
+	e := newEnv(t)
+	for _, name := range []string{"p1-v1", "p1-v2"} {
+		if err := os.Mkdir(filepath.Join(e.secrets, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	e.desire(placement("p1", 2))
+	e.rt.containers = []runtime.ManagedContainer{
+		container("old", "p1", 1, "running", 1111),
+		container("new", "p1", 2, "running", 2222),
+	}
+	e.prober.status["p1"] = health.StatusHealthy
+	e.rt.removeErr = errors.New("docker unavailable")
+	e.reconcile()
+	if !e.rt.has("old") {
+		t.Fatal("old container unexpectedly removed")
+	}
+	if _, err := os.Stat(filepath.Join(e.secrets, "p1-v1")); err != nil {
+		t.Fatalf("old secrets removed while old container still exists: %v", err)
+	}
+	e.rt.removeErr = nil
+	e.reconcile()
+	if e.rt.has("old") {
+		t.Fatal("old container should be removed on retry")
+	}
+	if _, err := os.Stat(filepath.Join(e.secrets, "p1-v1")); !os.IsNotExist(err) {
+		t.Fatalf("old secrets should be cleaned after removal: %v", err)
+	}
+}
+
+func TestRoutedRolloutWaitsForProxyAndDrain(t *testing.T) {
+	e := newEnv(t)
+	p := placement("p1", 2)
+	p.Spec.RouteManaged = true
+	e.desire(p)
+	e.rt.containers = []runtime.ManagedContainer{
+		container("old", "p1", 1, "running", 1111),
+		container("new", "p1", 2, "running", 2222),
+	}
+	e.prober.status["p1"] = health.StatusHealthy
+	e.reconcile()
+	if !e.rt.has("old") {
+		t.Fatal("old container stopped before proxy approval")
+	}
+	status := e.r.BuildObservedPlacements(t.Context())[0].Status
+	if len(status.PreviousBackends) != 1 || status.PreviousBackends[0].ContainerId != "old" {
+		t.Fatalf("old backend not reported: %v", status)
+	}
+	p.Spec.RouteApprovedContainerId = "new"
+	p.Spec.RouteApprovedRequestId = status.ReadyRequestId
+	e.desire(p)
+	e.reconcile()
+	if !e.rt.has("old") {
+		t.Fatal("old container stopped before drain delay")
+	}
+	e.prober.status["p1"] = health.StatusStarting
+	e.reconcile()
+	e.prober.status["p1"] = health.StatusHealthy
+	e.reconcile()
+	if !e.rt.has("old") {
+		t.Fatal("stale approval was reused after a health transition")
+	}
+	next := e.r.BuildObservedPlacements(t.Context())[0].Status.ReadyRequestId
+	if next == "" || next == p.Spec.RouteApprovedRequestId {
+		t.Fatal("health transition did not create a new route request")
+	}
+	p.Spec.RouteApprovedRequestId = next
+	e.desire(p)
+	e.reconcile()
+	drain := e.r.draining["p1"]
+	drain.started = time.Now().Add(-routeDrainDelay)
+	e.r.draining["p1"] = drain
+	e.reconcile()
+	if e.rt.has("old") || !e.rt.has("new") {
+		t.Fatal("approved rollout did not retire only the old container")
+	}
+}
+
+func TestFailedRoutedRolloutWaitsForProxyRollback(t *testing.T) {
+	e := newEnv(t)
+	p := placement("p1", 2)
+	p.Spec.RouteManaged = true
+	e.desire(p)
+	e.rt.containers = []runtime.ManagedContainer{
+		container("old", "p1", 1, "running", 1111),
+		container("failed", "p1", 2, "exited", 2222),
+	}
+	e.prober.status["p1"] = health.StatusHealthy
+	e.reconcile()
+	if !e.rt.has("failed") {
+		t.Fatal("failed container removed before proxy rollback")
+	}
+	status := e.r.BuildObservedPlacements(t.Context())[0].Status
+	if status.RollbackContainerId != "failed" {
+		t.Fatalf("failed container not reported for rollback: %v", status)
+	}
+	p.Spec.RouteRejectedContainerId = "failed"
+	p.Spec.RouteRejectedRequestId = status.RollbackRequestId
+	e.desire(p)
+	e.reconcile()
+	if !e.rt.has("failed") {
+		t.Fatal("failed container removed before rollback drain delay")
+	}
+	drain := e.r.draining["p1"]
+	drain.started = time.Now().Add(-routeDrainDelay)
+	e.r.draining["p1"] = drain
+	e.reconcile()
+	if e.rt.has("failed") || !e.rt.has("old") {
+		t.Fatal("rollback did not retain the old container")
+	}
+}
+
+func TestRoutedUnhealthyContainerWaitsForProxyWithdrawal(t *testing.T) {
+	e := newEnv(t)
+	p := placement("p1", 1)
+	p.Spec.RouteManaged = true
+	e.desire(p)
+	e.rt.containers = []runtime.ManagedContainer{container("unhealthy", "p1", 1, "running", 1111)}
+	e.prober.status["p1"] = health.StatusUnhealthy
+	e.reconcile()
+	if !e.rt.has("unhealthy") {
+		t.Fatal("container removed before proxy withdrawal")
+	}
+	status := e.r.BuildObservedPlacements(t.Context())[0].Status
+	if got := status.RollbackContainerId; got != "unhealthy" {
+		t.Fatalf("withdrawal request missing: %q", got)
+	}
+	p.Spec.RouteRejectedContainerId = "unhealthy"
+	p.Spec.RouteRejectedRequestId = status.RollbackRequestId
+	e.desire(p)
+	e.reconcile()
+	if !e.rt.has("unhealthy") {
+		t.Fatal("container removed before drain delay")
+	}
+	drain := e.r.draining["p1"]
+	drain.started = time.Now().Add(-routeDrainDelay)
+	e.r.draining["p1"] = drain
+	e.reconcile()
+	if e.rt.has("unhealthy") {
+		t.Fatal("container still present after proxy withdrawal")
 	}
 }
 
@@ -266,6 +473,66 @@ func TestRunningCurrentVersionIsLeftAloneAndRegistered(t *testing.T) {
 	}
 }
 
+func TestObservedCPUIndicatesWhetherSampleIsValid(t *testing.T) {
+	e := newEnv(t)
+	e.rt.containers = []runtime.ManagedContainer{container("c1", "p1", 1, "running", 5555)}
+	e.desire(placement("p1", 1))
+	e.rt.memBytes = 32 * 1024 * 1024
+	e.rt.statsErr = errors.New("CPU usage requires a previous sample")
+	observed := e.r.BuildObservedPlacements(t.Context())
+	if len(observed) != 1 || observed[0].Status.CpuSampleValid || observed[0].Status.MemoryMb != 32 {
+		t.Fatal("an unavailable sample must not be reported as valid zero CPU")
+	}
+	e.rt.statsErr = nil
+	observed = e.r.BuildObservedPlacements(t.Context())
+	if len(observed) != 1 || !observed[0].Status.CpuSampleValid || observed[0].Status.CpuPercent != 0 {
+		t.Fatal("a valid idle CPU sample must be distinguishable from an unavailable sample")
+	}
+}
+
+func TestUnhealthyContainerIsRecreatedAfterBackoff(t *testing.T) {
+	e := newEnv(t)
+	e.rt.containers = []runtime.ManagedContainer{container("unhealthy", "p1", 1, "running", 5555)}
+	e.desire(placement("p1", 1))
+	e.prober.status["p1"] = health.StatusUnhealthy
+	e.reconcile()
+	if e.rt.has("unhealthy") || e.rt.runCalls != 0 || e.r.backoffs["p1"] == nil {
+		t.Fatal("unhealthy container must be removed and its replacement delayed")
+	}
+	e.reconcile()
+	if e.rt.runCalls != 0 {
+		t.Fatal("restart must respect backoff")
+	}
+	e.r.backoffs["p1"].nextAllowedAt = time.Now().Add(-time.Second)
+	delete(e.prober.status, "p1")
+	e.reconcile()
+	if e.rt.runCalls != 1 || len(e.rt.containers) != 1 || e.rt.containers[0].State != "running" {
+		t.Fatal("unhealthy replica was not recreated after backoff")
+	}
+}
+
+func TestUnhealthyContainerIsNotDuplicatedWhenRemovalFails(t *testing.T) {
+	e := newEnv(t)
+	e.rt.containers = []runtime.ManagedContainer{container("unhealthy", "p1", 1, "running", 5555)}
+	e.rt.removeErr = errors.New("docker unavailable")
+	e.desire(placement("p1", 1))
+	e.prober.status["p1"] = health.StatusUnhealthy
+	e.reconcile()
+	if !e.rt.has("unhealthy") || e.rt.runCalls != 0 {
+		t.Fatal("replacement must not start when the existing container cannot be removed")
+	}
+}
+
+func TestUnhealthyNewVersionKeepsOldVersionDuringRollout(t *testing.T) {
+	e := rolloutEnv(t)
+	e.r.rollouts["p1"] = time.Now()
+	e.prober.status["p1"] = health.StatusUnhealthy
+	e.reconcile()
+	if !e.rt.has("old") || !e.rt.has("new") || e.rt.runCalls != 0 {
+		t.Fatal("an unhealthy rollout must preserve the old version while the rollout timeout has not elapsed")
+	}
+}
+
 // Case 2
 func TestDeadContainerIsRemovedAndRestarted(t *testing.T) {
 	e := newEnv(t)
@@ -281,6 +548,60 @@ func TestDeadContainerIsRemovedAndRestarted(t *testing.T) {
 	}
 	if _, ok := e.prober.registered["p1"]; !ok {
 		t.Fatal("prober should point at the new container")
+	}
+}
+
+func TestReplicaLifecycleReportsRecoveryAndRollout(t *testing.T) {
+	e := newEnv(t)
+	e.desire(placement("p1", 1))
+	assertObserved := func(state, healthStatus string, version uint32) *pb.PlacementStatus {
+		t.Helper()
+		ps := e.r.BuildObservedPlacements(t.Context())
+		if len(ps) != 1 || ps[0].PlacementId != "p1" || ps[0].Spec != nil {
+			t.Fatalf("unexpected heartbeat placements: %v", ps)
+		}
+		got := ps[0].Status
+		if got.State != state || got.HealthStatus != healthStatus || got.ObservedConfigVersion != version {
+			t.Fatalf("want %s/%s v%d, got %v", state, healthStatus, version, got)
+		}
+		return got
+	}
+
+	assertObserved("pending", "", 0)
+	e.reconcile()
+	first := assertObserved("running", health.StatusStarting, 1)
+	e.prober.status["p1"] = health.StatusHealthy
+	assertObserved("running", health.StatusHealthy, 1)
+
+	e.rt.containers[0].State = "exited"
+	assertObserved("restarting", "", 1)
+	delete(e.prober.status, "p1")
+	e.reconcile()
+	recovered := assertObserved("running", health.StatusStarting, 1)
+	if recovered.ContainerId == first.ContainerId || e.rt.has(first.ContainerId) {
+		t.Fatal("crashed container was not replaced")
+	}
+	e.prober.status["p1"] = health.StatusHealthy
+	assertObserved("running", health.StatusHealthy, 1)
+
+	e.desire(placement("p1", 2))
+	delete(e.prober.status, "p1")
+	e.reconcile()
+	assertObserved("running", health.StatusStarting, 2)
+	if !e.rt.has(recovered.ContainerId) {
+		t.Fatal("old version was removed before the new version was healthy")
+	}
+	e.prober.status["p1"] = health.StatusHealthy
+	e.reconcile()
+	assertObserved("running", health.StatusHealthy, 2)
+	if e.rt.has(recovered.ContainerId) {
+		t.Fatal("old version remained after the new version became healthy")
+	}
+
+	e.desire()
+	e.reconcile()
+	if observed := e.r.BuildObservedPlacements(t.Context()); len(observed) != 0 || len(e.rt.containers) != 0 {
+		t.Fatalf("removed placement still present: observed=%v containers=%v", observed, e.rt.containers)
 	}
 }
 

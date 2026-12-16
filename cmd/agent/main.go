@@ -3,10 +3,14 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
+	"net/netip"
 	"os"
 	"os/signal"
 	"path/filepath"
+	goruntime "runtime"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -20,32 +24,42 @@ import (
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/keepalive"
 )
 
 const (
 	reconnectBackoffMin = 3 * time.Second
 	reconnectBackoffMax = 30 * time.Second
 	heartbeatInterval   = 5 * time.Second
+	handshakeTimeout    = 10 * time.Second
+	controlPlaneTimeout = 30 * time.Second
+	fenceRetryInterval  = 3 * time.Second
 )
 
 func main() {
-	// 1. Read environment variables for control plane address, join token, and data directory. And graceful shutdown context
-	CONTROL_PLANE_ADDR := os.Getenv("CONTROL_PLANE_ADDR")
-	// if CONTROL_PLANE_ADDR == "" {
-	// 	panic("CONTROL_PLANE_ADDR environment variable is not set")
-	// }
-
-	JOIN_TOKEN := os.Getenv("JOIN_TOKEN")
-	// if JOIN_TOKEN == "" {
-	// 	panic("JOIN_TOKEN environment variable is not set")
-	// }
+	addr, token, wgIP := os.Getenv("CONTROL_PLANE_ADDR"), os.Getenv("JOIN_TOKEN"), os.Getenv("WG_IP")
+	if addr == "" || token == "" {
+		log.Fatal("CONTROL_PLANE_ADDR and JOIN_TOKEN must be set")
+	}
+	if _, err := netip.ParseAddr(wgIP); err != nil {
+		log.Fatal("WG_IP must be a valid WireGuard IP address")
+	}
+	selfFencing := false
+	if value := os.Getenv("SELF_FENCING"); value != "" {
+		var err error
+		selfFencing, err = strconv.ParseBool(value)
+		if err != nil {
+			log.Fatalf("invalid SELF_FENCING: %v", err)
+		}
+	}
 
 	DATA_DIR := os.Getenv("DATA_DIR")
 	if DATA_DIR == "" {
 		DATA_DIR = "/var/lib/paas"
 	}
 
-	ctx, _ := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 
 	// 2. Persistent node identity, if node restarts, it should retain its identity.
 	nodeID, err := loadNodeID(DATA_DIR)
@@ -56,10 +70,6 @@ func main() {
 	hostname, err := os.Hostname()
 	if err != nil {
 		panic(err)
-	}
-	goarch := os.Getenv("GOARCH")
-	if goarch == "" {
-		goarch = "amd64" // default to amd64 if not set
 	}
 
 	// 3. deacouple worker initialization from main logic, prepare for handshake with control plane
@@ -79,13 +89,15 @@ func main() {
 
 	// 4. gRPC reconnection loop
 	handshake := &pb.Handshake{
-		NodeId:    nodeID,
-		JoinToken: JOIN_TOKEN,
-		Hostname:  hostname,
-		WgIp:      os.Getenv("WG_IP"),
-		Arch:      goarch,
+		NodeId:            nodeID,
+		JoinToken:         token,
+		Hostname:          hostname,
+		WgIp:              wgIP,
+		Arch:              goruntime.GOARCH,
+		SelfFencing:       selfFencing,
+		RouteCoordination: true,
 	}
-	runUplink(ctx, CONTROL_PLANE_ADDR, handshake, re, rt)
+	runUplink(ctx, addr, handshake, re, rt)
 }
 
 func loadNodeID(dataDir string) (string, error) {
@@ -113,14 +125,40 @@ func loadNodeID(dataDir string) (string, error) {
 // reconnecting with exponential backoff (3s -> 6s -> ... max 30s).
 func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime) {
 	backoff := reconnectBackoffMin
+	if handshake.SelfFencing {
+		defer func() {
+			shutdown, cancel := context.WithTimeout(context.Background(), controlPlaneTimeout)
+			defer cancel()
+			if err := re.Fence(shutdown); err != nil {
+				log.Printf("failed to fence managed containers on shutdown: %v", err)
+			}
+		}()
+	}
 
 	for ctx.Err() == nil {
+		if handshake.SelfFencing {
+			if err := re.Fence(ctx); err != nil {
+				log.Printf("failed to fence managed containers: %v; retrying", err)
+				select {
+				case <-ctx.Done():
+					return
+				case <-time.After(fenceRetryInterval):
+				}
+				continue
+			}
+		}
 		handshaken, err := connectOnce(ctx, addr, handshake, re, rt)
 		if ctx.Err() != nil {
 			return
 		}
 		if handshaken {
 			backoff = reconnectBackoffMin // the connection was healthy, start over
+		}
+		if handshake.SelfFencing {
+			if err := re.Fence(ctx); err != nil {
+				log.Printf("failed to fence managed containers: %v; retrying", err)
+				continue
+			}
 		}
 		log.Printf("uplink to %s lost: %v; retrying in %s", addr, err, backoff)
 
@@ -136,7 +174,9 @@ func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *re
 // connectOnce opens one stream, sends the handshake and serves it until it breaks.
 // The traffic already travels inside the WireGuard tunnel, so gRPC does not add TLS.
 func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime) (handshaken bool, err error) {
-	conn, err := grpc.NewClient(addr, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(addr,
+		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 5 * time.Second}))
 	if err != nil {
 		return false, err
 	}
@@ -144,6 +184,8 @@ func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *
 
 	streamCtx, cancelStream := context.WithCancel(ctx)
 	defer cancelStream()
+	timer := time.AfterFunc(handshakeTimeout, cancelStream)
+	defer timer.Stop()
 
 	stream, err := pb.NewClusterControlClient(conn).StreamSync(streamCtx)
 	if err != nil {
@@ -151,8 +193,25 @@ func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *
 	}
 
 	err = stream.Send(&pb.AgentToControl{Payload: &pb.AgentToControl_Handshake{Handshake: handshake}})
+	if err != nil && err != io.EOF {
+		return false, err
+	}
+	first, err := stream.Recv()
+	if !timer.Stop() && ctx.Err() == nil {
+		return false, fmt.Errorf("control plane handshake timed out after %s", handshakeTimeout)
+	}
 	if err != nil {
 		return false, err
+	}
+	desired := first.GetDesiredState()
+	if desired == nil {
+		return false, fmt.Errorf("control plane did not send initial desired state")
+	}
+	re.SetDesiredState(desired)
+	var watchdog *time.Timer
+	if handshake.SelfFencing {
+		watchdog = time.AfterFunc(controlPlaneTimeout, cancelStream)
+		defer watchdog.Stop()
 	}
 	log.Printf("connected to control plane %s", addr)
 
@@ -170,7 +229,7 @@ func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *
 	go func() {
 		defer wg.Done()
 		defer cancelStream()
-		errCh <- recvLoop(streamCtx, stream, re, rt, logCh)
+		errCh <- recvLoop(streamCtx, stream, re, rt, logCh, watchdog)
 	}()
 	wg.Wait()
 
@@ -209,7 +268,7 @@ func sendLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler
 }
 
 // recvLoop handles the commands of the control plane and owns the active log streams.
-func recvLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler, rt *runtime.DockerRuntime, logCh chan<- *pb.LogChunk) error {
+func recvLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler, rt *runtime.DockerRuntime, logCh chan<- *pb.LogChunk, watchdog *time.Timer) error {
 	activeLogStreams := make(map[string]context.CancelFunc)
 	// do not leave Docker log readers behind when the session ends
 	defer func() {
@@ -223,8 +282,12 @@ func recvLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler
 		if err != nil {
 			return err
 		}
+		if watchdog != nil {
+			watchdog.Reset(controlPlaneTimeout)
+		}
 
 		switch payload := msg.Payload.(type) {
+		case *pb.ControlToAgent_HeartbeatAck:
 		case *pb.ControlToAgent_DesiredState:
 			re.SetDesiredState(payload.DesiredState)
 

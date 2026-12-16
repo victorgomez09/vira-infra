@@ -121,14 +121,16 @@ func (*AgentToControl_Heartbeat) isAgentToControl_Payload() {}
 func (*AgentToControl_LogChunk) isAgentToControl_Payload() {}
 
 type Handshake struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	NodeId        string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
-	JoinToken     string                 `protobuf:"bytes,2,opt,name=join_token,json=joinToken,proto3" json:"join_token,omitempty"`
-	Hostname      string                 `protobuf:"bytes,3,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	WgIp          string                 `protobuf:"bytes,4,opt,name=wg_ip,json=wgIp,proto3" json:"wg_ip,omitempty"` // IP privada en la malla WireGuard
-	Arch          string                 `protobuf:"bytes,5,opt,name=arch,proto3" json:"arch,omitempty"`             // Arquitectura del nodo (amd64, arm64)
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state             protoimpl.MessageState `protogen:"open.v1"`
+	NodeId            string                 `protobuf:"bytes,1,opt,name=node_id,json=nodeId,proto3" json:"node_id,omitempty"`
+	JoinToken         string                 `protobuf:"bytes,2,opt,name=join_token,json=joinToken,proto3" json:"join_token,omitempty"`
+	Hostname          string                 `protobuf:"bytes,3,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	WgIp              string                 `protobuf:"bytes,4,opt,name=wg_ip,json=wgIp,proto3" json:"wg_ip,omitempty"`                       // IP privada en la malla WireGuard
+	Arch              string                 `protobuf:"bytes,5,opt,name=arch,proto3" json:"arch,omitempty"`                                   // Arquitectura del nodo (amd64, arm64)
+	SelfFencing       bool                   `protobuf:"varint,6,opt,name=self_fencing,json=selfFencing,proto3" json:"self_fencing,omitempty"` // El agente detiene sus contenedores al perder el control plane
+	RouteCoordination bool                   `protobuf:"varint,7,opt,name=route_coordination,json=routeCoordination,proto3" json:"route_coordination,omitempty"`
+	unknownFields     protoimpl.UnknownFields
+	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Handshake) Reset() {
@@ -194,6 +196,20 @@ func (x *Handshake) GetArch() string {
 		return x.Arch
 	}
 	return ""
+}
+
+func (x *Handshake) GetSelfFencing() bool {
+	if x != nil {
+		return x.SelfFencing
+	}
+	return false
+}
+
+func (x *Handshake) GetRouteCoordination() bool {
+	if x != nil {
+		return x.RouteCoordination
+	}
+	return false
 }
 
 type Heartbeat struct {
@@ -416,6 +432,7 @@ type ControlToAgent struct {
 	//
 	//	*ControlToAgent_DesiredState
 	//	*ControlToAgent_LogCommand
+	//	*ControlToAgent_HeartbeatAck
 	Payload       isControlToAgent_Payload `protobuf_oneof:"payload"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -476,6 +493,15 @@ func (x *ControlToAgent) GetLogCommand() *LogStreamCommand {
 	return nil
 }
 
+func (x *ControlToAgent) GetHeartbeatAck() *HeartbeatAck {
+	if x != nil {
+		if x, ok := x.Payload.(*ControlToAgent_HeartbeatAck); ok {
+			return x.HeartbeatAck
+		}
+	}
+	return nil
+}
+
 type isControlToAgent_Payload interface {
 	isControlToAgent_Payload()
 }
@@ -488,9 +514,51 @@ type ControlToAgent_LogCommand struct {
 	LogCommand *LogStreamCommand `protobuf:"bytes,2,opt,name=log_command,json=logCommand,proto3,oneof"`
 }
 
+type ControlToAgent_HeartbeatAck struct {
+	HeartbeatAck *HeartbeatAck `protobuf:"bytes,3,opt,name=heartbeat_ack,json=heartbeatAck,proto3,oneof"`
+}
+
 func (*ControlToAgent_DesiredState) isControlToAgent_Payload() {}
 
 func (*ControlToAgent_LogCommand) isControlToAgent_Payload() {}
+
+func (*ControlToAgent_HeartbeatAck) isControlToAgent_Payload() {}
+
+type HeartbeatAck struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *HeartbeatAck) Reset() {
+	*x = HeartbeatAck{}
+	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *HeartbeatAck) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*HeartbeatAck) ProtoMessage() {}
+
+func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
+	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use HeartbeatAck.ProtoReflect.Descriptor instead.
+func (*HeartbeatAck) Descriptor() ([]byte, []int) {
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{6}
+}
 
 type DesiredStateUpdate struct {
 	state    protoimpl.MessageState `protogen:"open.v1"`
@@ -503,7 +571,7 @@ type DesiredStateUpdate struct {
 
 func (x *DesiredStateUpdate) Reset() {
 	*x = DesiredStateUpdate{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	mi := &file_cluster_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -515,7 +583,7 @@ func (x *DesiredStateUpdate) String() string {
 func (*DesiredStateUpdate) ProtoMessage() {}
 
 func (x *DesiredStateUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	mi := &file_cluster_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -528,7 +596,7 @@ func (x *DesiredStateUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DesiredStateUpdate.ProtoReflect.Descriptor instead.
 func (*DesiredStateUpdate) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *DesiredStateUpdate) GetRevision() uint64 {
@@ -555,7 +623,7 @@ type LogStreamCommand struct {
 
 func (x *LogStreamCommand) Reset() {
 	*x = LogStreamCommand{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[7]
+	mi := &file_cluster_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -567,7 +635,7 @@ func (x *LogStreamCommand) String() string {
 func (*LogStreamCommand) ProtoMessage() {}
 
 func (x *LogStreamCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[7]
+	mi := &file_cluster_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -580,7 +648,7 @@ func (x *LogStreamCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogStreamCommand.ProtoReflect.Descriptor instead.
 func (*LogStreamCommand) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LogStreamCommand) GetPlacementId() string {
@@ -607,14 +675,16 @@ const file_cluster_v1_agent_proto_rawDesc = "" +
 	"\thandshake\x18\x01 \x01(\v2\x15.cluster.v1.HandshakeH\x00R\thandshake\x125\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x15.cluster.v1.HeartbeatH\x00R\theartbeat\x123\n" +
 	"\tlog_chunk\x18\x03 \x01(\v2\x14.cluster.v1.LogChunkH\x00R\blogChunkB\t\n" +
-	"\apayload\"\x88\x01\n" +
+	"\apayload\"\xda\x01\n" +
 	"\tHandshake\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
 	"join_token\x18\x02 \x01(\tR\tjoinToken\x12\x1a\n" +
 	"\bhostname\x18\x03 \x01(\tR\bhostname\x12\x13\n" +
 	"\x05wg_ip\x18\x04 \x01(\tR\x04wgIp\x12\x12\n" +
-	"\x04arch\x18\x05 \x01(\tR\x04arch\"u\n" +
+	"\x04arch\x18\x05 \x01(\tR\x04arch\x12!\n" +
+	"\fself_fencing\x18\x06 \x01(\bR\vselfFencing\x12-\n" +
+	"\x12route_coordination\x18\a \x01(\bR\x11routeCoordination\"u\n" +
 	"\tHeartbeat\x121\n" +
 	"\ametrics\x18\x01 \x01(\v2\x17.cluster.v1.NodeMetricsR\ametrics\x125\n" +
 	"\n" +
@@ -635,12 +705,14 @@ const file_cluster_v1_agent_proto_rawDesc = "" +
 	"\fplacement_id\x18\x01 \x01(\tR\vplacementId\x12\x1f\n" +
 	"\vstream_type\x18\x02 \x01(\tR\n" +
 	"streamType\x12\x12\n" +
-	"\x04line\x18\x03 \x01(\tR\x04line\"\xa3\x01\n" +
+	"\x04line\x18\x03 \x01(\tR\x04line\"\xe4\x01\n" +
 	"\x0eControlToAgent\x12E\n" +
 	"\rdesired_state\x18\x01 \x01(\v2\x1e.cluster.v1.DesiredStateUpdateH\x00R\fdesiredState\x12?\n" +
 	"\vlog_command\x18\x02 \x01(\v2\x1c.cluster.v1.LogStreamCommandH\x00R\n" +
-	"logCommandB\t\n" +
-	"\apayload\"g\n" +
+	"logCommand\x12?\n" +
+	"\rheartbeat_ack\x18\x03 \x01(\v2\x18.cluster.v1.HeartbeatAckH\x00R\fheartbeatAckB\t\n" +
+	"\apayload\"\x0e\n" +
+	"\fHeartbeatAck\"g\n" +
 	"\x12DesiredStateUpdate\x12\x1a\n" +
 	"\brevision\x18\x01 \x01(\x04R\brevision\x125\n" +
 	"\n" +
@@ -662,7 +734,7 @@ func file_cluster_v1_agent_proto_rawDescGZIP() []byte {
 	return file_cluster_v1_agent_proto_rawDescData
 }
 
-var file_cluster_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 8)
+var file_cluster_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 9)
 var file_cluster_v1_agent_proto_goTypes = []any{
 	(*AgentToControl)(nil),     // 0: cluster.v1.AgentToControl
 	(*Handshake)(nil),          // 1: cluster.v1.Handshake
@@ -670,24 +742,26 @@ var file_cluster_v1_agent_proto_goTypes = []any{
 	(*NodeMetrics)(nil),        // 3: cluster.v1.NodeMetrics
 	(*LogChunk)(nil),           // 4: cluster.v1.LogChunk
 	(*ControlToAgent)(nil),     // 5: cluster.v1.ControlToAgent
-	(*DesiredStateUpdate)(nil), // 6: cluster.v1.DesiredStateUpdate
-	(*LogStreamCommand)(nil),   // 7: cluster.v1.LogStreamCommand
-	(*Placement)(nil),          // 8: cluster.v1.Placement
+	(*HeartbeatAck)(nil),       // 6: cluster.v1.HeartbeatAck
+	(*DesiredStateUpdate)(nil), // 7: cluster.v1.DesiredStateUpdate
+	(*LogStreamCommand)(nil),   // 8: cluster.v1.LogStreamCommand
+	(*Placement)(nil),          // 9: cluster.v1.Placement
 }
 var file_cluster_v1_agent_proto_depIdxs = []int32{
 	1, // 0: cluster.v1.AgentToControl.handshake:type_name -> cluster.v1.Handshake
 	2, // 1: cluster.v1.AgentToControl.heartbeat:type_name -> cluster.v1.Heartbeat
 	4, // 2: cluster.v1.AgentToControl.log_chunk:type_name -> cluster.v1.LogChunk
 	3, // 3: cluster.v1.Heartbeat.metrics:type_name -> cluster.v1.NodeMetrics
-	8, // 4: cluster.v1.Heartbeat.placements:type_name -> cluster.v1.Placement
-	6, // 5: cluster.v1.ControlToAgent.desired_state:type_name -> cluster.v1.DesiredStateUpdate
-	7, // 6: cluster.v1.ControlToAgent.log_command:type_name -> cluster.v1.LogStreamCommand
-	8, // 7: cluster.v1.DesiredStateUpdate.placements:type_name -> cluster.v1.Placement
-	8, // [8:8] is the sub-list for method output_type
-	8, // [8:8] is the sub-list for method input_type
-	8, // [8:8] is the sub-list for extension type_name
-	8, // [8:8] is the sub-list for extension extendee
-	0, // [0:8] is the sub-list for field type_name
+	9, // 4: cluster.v1.Heartbeat.placements:type_name -> cluster.v1.Placement
+	7, // 5: cluster.v1.ControlToAgent.desired_state:type_name -> cluster.v1.DesiredStateUpdate
+	8, // 6: cluster.v1.ControlToAgent.log_command:type_name -> cluster.v1.LogStreamCommand
+	6, // 7: cluster.v1.ControlToAgent.heartbeat_ack:type_name -> cluster.v1.HeartbeatAck
+	9, // 8: cluster.v1.DesiredStateUpdate.placements:type_name -> cluster.v1.Placement
+	9, // [9:9] is the sub-list for method output_type
+	9, // [9:9] is the sub-list for method input_type
+	9, // [9:9] is the sub-list for extension type_name
+	9, // [9:9] is the sub-list for extension extendee
+	0, // [0:9] is the sub-list for field type_name
 }
 
 func init() { file_cluster_v1_agent_proto_init() }
@@ -704,6 +778,7 @@ func file_cluster_v1_agent_proto_init() {
 	file_cluster_v1_agent_proto_msgTypes[5].OneofWrappers = []any{
 		(*ControlToAgent_DesiredState)(nil),
 		(*ControlToAgent_LogCommand)(nil),
+		(*ControlToAgent_HeartbeatAck)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
@@ -711,7 +786,7 @@ func file_cluster_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cluster_v1_agent_proto_rawDesc), len(file_cluster_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   8,
+			NumMessages:   9,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

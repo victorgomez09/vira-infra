@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 )
@@ -26,7 +28,9 @@ func NewManager(baseDir string) (*Manager, error) {
 		directory = baseDir
 	}
 
-	os.MkdirAll(directory, 0700)
+	if err := os.MkdirAll(directory, 0700); err != nil {
+		return nil, fmt.Errorf("create secrets directory: %w", err)
+	}
 	return &Manager{baseDir: directory}, nil
 }
 
@@ -37,12 +41,16 @@ func (m *Manager) Prepare(placementId string, version uint32, files []*pb.Secret
 	var volumes []VolumeBinding
 
 	dir := filepath.Join(m.baseDir, fmt.Sprintf("%s-v%d", placementId, version))
-	os.MkdirAll(dir, 0700)
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		return nil, fmt.Errorf("create placement secrets directory: %w", err)
+	}
 
 	for _, file := range files {
 		safeFilename := filepath.Base(file.Filename)
 		hostFile := filepath.Join(dir, safeFilename)
-		os.Remove(hostFile) // Remove the file if it already exists before writing a new one
+		if err := os.Remove(hostFile); err != nil && !os.IsNotExist(err) {
+			return nil, fmt.Errorf("replace secret file: %w", err)
+		}
 		err := os.WriteFile(hostFile, file.Content, 0400)
 		if err != nil {
 			return nil, err
@@ -58,39 +66,29 @@ func (m *Manager) Prepare(placementId string, version uint32, files []*pb.Secret
 }
 
 func (m *Manager) CleanupOldVersions(placementId string, keepVersion uint32) error {
-	files, err := os.ReadDir(m.baseDir)
-	if err != nil {
-		return err
-	}
-
-	for _, file := range files {
-		name := file.Name()
-		var version uint32
-		n, err := fmt.Sscanf(name, fmt.Sprintf("%s-v%%d", placementId), &version)
-		if err != nil || n != 1 {
-			continue
-		}
-		if version == keepVersion {
-			continue
-		}
-		os.RemoveAll(filepath.Join(m.baseDir, name))
-	}
-	return nil
+	return m.cleanup(placementId, func(version uint32) bool { return version != keepVersion })
 }
 
 func (m *Manager) CleanupAll(placementId string) error {
+	return m.cleanup(placementId, func(uint32) bool { return true })
+}
+
+func (m *Manager) cleanup(placementId string, remove func(uint32) bool) error {
 	files, err := os.ReadDir(m.baseDir)
 	if err != nil {
 		return err
 	}
 	for _, file := range files {
-		name := file.Name()
-		var version uint32
-		n, err := fmt.Sscanf(name, fmt.Sprintf("%s-v%%d", placementId), &version)
-		if err != nil || n != 1 {
+		suffix, ok := strings.CutPrefix(file.Name(), placementId+"-v")
+		if !ok || !file.IsDir() {
 			continue
 		}
-		os.RemoveAll(filepath.Join(m.baseDir, name))
+		version, err := strconv.ParseUint(suffix, 10, 32)
+		if err == nil && remove(uint32(version)) {
+			if err := os.RemoveAll(filepath.Join(m.baseDir, file.Name())); err != nil {
+				return fmt.Errorf("remove placement secrets: %w", err)
+			}
+		}
 	}
 	return nil
 }

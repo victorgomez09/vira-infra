@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/netip"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -31,7 +33,9 @@ type ManagedContainer struct {
 }
 
 type DockerRuntime struct {
-	cli *client.Client
+	cli        *client.Client
+	cpuMu      sync.Mutex
+	cpuSamples map[string]container.CPUStats
 }
 
 func NewDockerRuntime() (*DockerRuntime, error) {
@@ -112,6 +116,17 @@ func (d *DockerRuntime) ListManaged(ctx context.Context) ([]ManagedContainer, er
 			})
 		}
 	}
+	d.cpuMu.Lock()
+	active := make(map[string]bool, len(managed))
+	for _, c := range managed {
+		active[c.ContainerID] = true
+	}
+	for id := range d.cpuSamples {
+		if !active[id] {
+			delete(d.cpuSamples, id)
+		}
+	}
+	d.cpuMu.Unlock()
 	return managed, nil
 }
 
@@ -172,10 +187,15 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 		},
 	}
 
+	env := make([]string, 0, len(placement.Spec.EnvVars))
+	for _, key := range slices.Sorted(maps.Keys(placement.Spec.EnvVars)) {
+		env = append(env, key+"="+placement.Spec.EnvVars[key])
+	}
 	ctn, err := d.cli.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: containerName,
 		Config: &container.Config{
 			Image:        placement.Spec.Image,
+			Env:          env,
 			Labels:       labels,
 			ExposedPorts: network.PortSet{containerPort: struct{}{}},
 		},
@@ -261,29 +281,37 @@ func (d *DockerRuntime) GetContainerStats(ctx context.Context, containerID strin
 	}
 	defer stats.Body.Close()
 
-	var v struct {
-		CPUStats struct {
-			CPUUsage struct {
-				TotalUsage uint64 `json:"total_usage"`
-			} `json:"cpu_usage"`
-			SystemCPUUsage uint64 `json:"system_cpu_usage"`
-		} `json:"cpu_stats"`
-		MemoryStats struct {
-			Usage uint64 `json:"usage"`
-			Limit uint64 `json:"limit"`
-		} `json:"memory_stats"`
-	}
+	var v container.StatsResponse
 	if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
 		return 0, 0, 0, err
 	}
 
-	cpuPercent = 0
-	if v.CPUStats.SystemCPUUsage > 0 {
-		cpuPercent = float64(v.CPUStats.CPUUsage.TotalUsage) / float64(v.CPUStats.SystemCPUUsage) * 100
+	d.cpuMu.Lock()
+	defer d.cpuMu.Unlock()
+	if d.cpuSamples == nil {
+		d.cpuSamples = make(map[string]container.CPUStats)
 	}
-	memoryUsage = v.MemoryStats.Usage
-	memoryLimit = v.MemoryStats.Limit
-	return cpuPercent, memoryUsage, memoryLimit, nil
+	previous, found := d.cpuSamples[containerID]
+	d.cpuSamples[containerID] = v.CPUStats
+	if !found {
+		return 0, v.MemoryStats.Usage, v.MemoryStats.Limit, fmt.Errorf("CPU usage requires a previous sample")
+	}
+	cpuPercent, err = cpuUsagePercent(previous, v.CPUStats)
+	return cpuPercent, v.MemoryStats.Usage, v.MemoryStats.Limit, err
+}
+
+func cpuUsagePercent(previous, current container.CPUStats) (float64, error) {
+	cpus := current.OnlineCPUs
+	if cpus == 0 {
+		cpus = uint32(len(current.CPUUsage.PercpuUsage))
+	}
+	if cpus == 0 || current.SystemUsage <= previous.SystemUsage ||
+		current.CPUUsage.TotalUsage < previous.CPUUsage.TotalUsage {
+		return 0, fmt.Errorf("invalid Docker CPU sample")
+	}
+	used := current.CPUUsage.TotalUsage - previous.CPUUsage.TotalUsage
+	total := current.SystemUsage - previous.SystemUsage
+	return float64(used) / float64(total) * float64(cpus) * 100, nil
 }
 
 func (d *DockerRuntime) StreamContainerLogs(ctx context.Context, containerID string, follow bool) (io.ReadCloser, error) {

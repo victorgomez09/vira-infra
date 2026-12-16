@@ -21,6 +21,8 @@ message Handshake {
   string hostname = 3;
   string wg_ip = 4; // IP privada en la malla WireGuard
   string arch = 5;  // Arquitectura del nodo (amd64, arm64)
+  bool self_fencing = 6; // El agente detiene sus contenedores al perder el control plane
+  bool route_coordination = 7;
 }
 
 message Heartbeat {
@@ -51,8 +53,11 @@ message ControlToAgent {
   oneof payload {
     DesiredStateUpdate desired_state = 1;
     LogStreamCommand log_command = 2;
+    HeartbeatAck heartbeat_ack = 3;
   }
 }
+
+message HeartbeatAck {}
 
 message DesiredStateUpdate {
   uint64 revision = 1;
