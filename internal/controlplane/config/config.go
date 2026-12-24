@@ -12,6 +12,7 @@ type Config struct {
 	JoinToken            string
 	SQLitePath           string
 	HTTPAddr             string
+	DashboardAddr        string
 	GRPCAddr             string
 	GRPCTLSCert          string
 	GRPCTLSKey           string
@@ -22,6 +23,8 @@ type Config struct {
 	MeshContainerCIDR    string
 	AppSecretsKey        string
 	NodeTokens           string
+	SSHIdentityFile      string
+	SSHKnownHostsFile    string
 	RouteProxy           string
 	ProxyAPIURL          string
 	ProxyAPIToken        string
@@ -65,6 +68,7 @@ func load(path string, lookup func(string) (string, bool)) (Config, error) {
 		JoinToken:            get("JOIN_TOKEN", ""),
 		SQLitePath:           get("SQLITE_PATH", "control-plane.db"),
 		HTTPAddr:             get("HTTP_ADDR", "127.0.0.1:8080"),
+		DashboardAddr:        get("DASHBOARD_ADDR", "127.0.0.1:8081"),
 		GRPCAddr:             get("GRPC_ADDR", "127.0.0.1:50051"),
 		GRPCTLSCert:          get("GRPC_TLS_CERT", ""),
 		GRPCTLSKey:           get("GRPC_TLS_KEY", ""),
@@ -75,6 +79,8 @@ func load(path string, lookup func(string) (string, bool)) (Config, error) {
 		MeshContainerCIDR:    get("MESH_CONTAINER_CIDR", "10.246.0.0/16"),
 		AppSecretsKey:        get("APP_SECRETS_KEY", ""),
 		NodeTokens:           get("NODE_TOKENS", ""),
+		SSHIdentityFile:      get("SSH_IDENTITY_FILE", ""),
+		SSHKnownHostsFile:    get("SSH_KNOWN_HOSTS_FILE", ""),
 		RouteProxy:           get("ROUTE_PROXY", ""),
 		ProxyAPIURL:          get("PROXY_API_URL", ""),
 		ProxyAPIToken:        get("PROXY_API_TOKEN", ""),

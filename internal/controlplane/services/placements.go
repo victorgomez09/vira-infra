@@ -76,8 +76,25 @@ func (s Placements) Replace(ctx context.Context, nodeID string, placements []*pb
 
 func validPlacement(nodeID string, p *pb.Placement) bool {
 	spec := p.GetSpec()
-	return spec != nil && validation.Identifier.MatchString(p.PlacementId) && validation.Identifier.MatchString(p.AppId) &&
-		(p.NodeId == "" || p.NodeId == nodeID) && p.Status == nil && validation.Identifier.MatchString(spec.AppSlug) &&
-		strings.TrimSpace(spec.Image) != "" && spec.ConfigVersion != 0 &&
-		spec.InternalPort > 0 && spec.InternalPort <= 65535 && len(spec.SecretFiles) == 0
+	if spec == nil || !validation.Identifier.MatchString(p.PlacementId) || !validation.Identifier.MatchString(p.AppId) ||
+		(p.NodeId != "" && p.NodeId != nodeID) || p.Status != nil || !validation.Identifier.MatchString(spec.AppSlug) ||
+		strings.TrimSpace(spec.Image) == "" || spec.ConfigVersion == 0 ||
+		spec.InternalPort == 0 || spec.InternalPort > 65535 || len(spec.SecretFiles) != 0 {
+		return false
+	}
+	seenNames, seenPaths := make(map[string]bool, len(spec.Volumes)), make(map[string]bool, len(spec.Volumes))
+	for _, volume := range spec.Volumes {
+		if volume == nil {
+			return false
+		}
+		if volume.VolumeName == "" {
+			continue
+		}
+		if !validation.Identifier.MatchString(volume.VolumeName) || seenNames[volume.VolumeName] ||
+			!validVolumeMountPath(volume.ContainerPath) || seenPaths[volume.ContainerPath] || volume.HostPath != "" {
+			return false
+		}
+		seenNames[volume.VolumeName], seenPaths[volume.ContainerPath] = true, true
+	}
+	return true
 }

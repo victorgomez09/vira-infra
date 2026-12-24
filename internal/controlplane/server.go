@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/victorgomez09/vira-infra/internal/controlplane/services"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/sshprobe"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 )
 
@@ -18,6 +19,11 @@ type Server struct {
 	proxy             *ProxyController
 	requireNodeTokens bool
 	mesh              *meshService
+	sshProbe          sshprobe.Config
+}
+
+func (s *Server) SetSSHProbe(cfg sshprobe.Config) {
+	s.sshProbe = cfg
 }
 
 func (s *Server) RequireNodeTokens() {

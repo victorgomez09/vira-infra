@@ -8,6 +8,7 @@ import (
 	"io"
 	"maps"
 	"net/netip"
+	"os"
 	"slices"
 	"strconv"
 	"sync"
@@ -34,10 +35,11 @@ type ManagedContainer struct {
 }
 
 type DockerRuntime struct {
-	cli        *client.Client
-	cpuMu      sync.Mutex
-	cpuSamples map[string]container.CPUStats
-	meshIP     netip.Addr
+	cli               *client.Client
+	cpuMu             sync.Mutex
+	cpuSamples        map[string]container.CPUStats
+	meshIP            netip.Addr
+	sharedStorageRoot string
 }
 
 const meshNetworkName = "vira-mesh"
@@ -53,7 +55,11 @@ func NewDockerRuntime() (*DockerRuntime, error) {
 		return nil, err
 	}
 
-	return &DockerRuntime{cli: cli}, nil
+	sharedStorageRoot := os.Getenv("SHARED_STORAGE_ROOT")
+	if sharedStorageRoot == "" {
+		sharedStorageRoot = "/var/lib/paas/shared-storage"
+	}
+	return &DockerRuntime{cli: cli, sharedStorageRoot: sharedStorageRoot}, nil
 }
 
 func (d *DockerRuntime) EnsureImage(ctx context.Context, imageRef string) error {
@@ -169,11 +175,27 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 	}
 	var volumes []string
 	for _, mount := range placement.Spec.Volumes {
+		if mount == nil {
+			return "", 0, fmt.Errorf("nil volume mount")
+		}
+		source := mount.HostPath
+		if mount.VolumeName != "" {
+			if mount.HostPath != "" {
+				return "", 0, fmt.Errorf("volume %q has both a Gluster name and host path", mount.VolumeName)
+			}
+			source, err = d.prepareGlusterVolume(placement.AppId, mount)
+			if err != nil {
+				return "", 0, err
+			}
+		}
+		if source == "" {
+			return "", 0, fmt.Errorf("volume mount for %q has no source", mount.ContainerPath)
+		}
 		isReadOnly := ""
 		if mount.ReadOnly {
 			isReadOnly = ":ro"
 		}
-		volumes = append(volumes, fmt.Sprintf("%s:%s%s", mount.HostPath, mount.ContainerPath, isReadOnly))
+		volumes = append(volumes, fmt.Sprintf("%s:%s%s", source, mount.ContainerPath, isReadOnly))
 	}
 
 	containerConfig := &container.HostConfig{

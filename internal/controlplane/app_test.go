@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -43,6 +44,89 @@ func TestRoutedAppDeletionReturnsAcceptedWhileDraining(t *testing.T) {
 	}
 }
 
+func TestIncrementalAppSecretsAreAtomicAndVersioned(t *testing.T) {
+	ctx := t.Context()
+	store := testSchedulerStore(t)
+	secrets := schedulerSecrets(t)
+	service := services.NewApps(store, secrets)
+	input := scheduledAppInput()
+	secret := func(name, path, value string) models.SecretInput {
+		return models.SecretInput{SecretRef: models.SecretRef{Filename: name, MountPath: path}, Content: []byte(value)}
+	}
+	input.Secrets = &[]models.SecretInput{secret("keep", "/run/keep", "original"), secret("remove", "/run/remove", "remove")}
+	app, err := service.Create(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	input.Secrets = nil
+	input.SecretChanges = &models.SecretChangesInput{
+		Upsert: []models.SecretInput{secret("add", "/run/add", "new")},
+		Delete: []string{"remove"},
+	}
+	app, err = service.Update(ctx, app.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if app.ConfigVersion != 2 || len(app.Secrets) != 2 {
+		t.Fatalf("unexpected updated app: %+v", app)
+	}
+	read := func(table string, version int, name string) (models.EncryptedSecret, error) {
+		t.Helper()
+		var result models.EncryptedSecret
+		query := `SELECT filename, mount_path, ciphertext FROM app_secrets WHERE app_id=? AND filename=?`
+		args := []any{app.ID, name}
+		if table == "revision" {
+			query = `SELECT filename, mount_path, ciphertext FROM app_revision_secrets WHERE app_id=? AND version=? AND filename=?`
+			args = []any{app.ID, version, name}
+		}
+		err := store.db.QueryRowContext(ctx, query, args...).Scan(&result.Filename, &result.MountPath, &result.Ciphertext)
+		return result, err
+	}
+	before, err := read("revision", 1, "keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	after, err := read("revision", 2, "keep")
+	if err != nil || !bytes.Equal(before.Ciphertext, after.Ciphertext) {
+		t.Fatalf("unchanged secret not preserved: %v", err)
+	}
+	if _, err := read("revision", 1, "remove"); err != nil {
+		t.Fatalf("historical secret lost: %v", err)
+	}
+	content, err := secrets.Decrypt(app.ID, after)
+	if err != nil || string(content) != "original" {
+		t.Fatalf("unchanged secret cannot be decrypted: %v", err)
+	}
+	input.SecretChanges = &models.SecretChangesInput{Upsert: []models.SecretInput{secret("keep", "/run/keep", "replacement")}}
+	app, err = service.Update(ctx, app.ID, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replacement, err := read("current", 0, "keep")
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, err = secrets.Decrypt(app.ID, replacement)
+	if err != nil || string(content) != "replacement" {
+		t.Fatalf("replacement was not saved: %v", err)
+	}
+	for _, change := range []*models.SecretChangesInput{
+		{Delete: []string{"missing"}},
+		{Upsert: []models.SecretInput{secret("third", "/run/add", "duplicate path")}},
+		{Upsert: []models.SecretInput{secret("large", "/run/large", strings.Repeat("x", 256<<10))}},
+		{Upsert: []models.SecretInput{secret("keep", "/run/keep", "x")}, Delete: []string{"keep"}},
+	} {
+		input.SecretChanges = change
+		if _, err := service.Update(ctx, app.ID, input); !errors.Is(err, models.ErrInvalidSecret) {
+			t.Fatalf("expected invalid secret error, got %v", err)
+		}
+		current, err := service.Get(ctx, app.ID)
+		if err != nil || current.ConfigVersion != 3 || len(current.Secrets) != 2 {
+			t.Fatalf("failed update was not rolled back: %+v, %v", current, err)
+		}
+	}
+}
+
 func TestApplicationCRUDDeliversSecretsOnlyToAssignedNodes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -71,9 +155,15 @@ func TestApplicationCRUDDeliversSecretsOnlyToAssignedNodes(t *testing.T) {
 	const plaintext = "fixture-secret-content"
 	const appsPath = "/api/v1/apps"
 	input := appInput{
-		AppConfig: models.AppConfig{Slug: "web", Image: "nginx:1.28", InternalPort: 80, CPUMillicores: 250, MemoryBytes: 64 << 20},
-		Replicas:  &[]models.Placement{{ID: "web-replica-1", NodeID: "node-1"}, {ID: "web-replica-2", NodeID: "node-2"}},
-		Secrets:   &[]models.SecretInput{{SecretRef: models.SecretRef{Filename: "site.conf", MountPath: "/run/site.conf"}, Content: []byte(plaintext)}},
+		AppConfig: models.AppConfig{
+			Slug: "web", Image: "nginx:1.28", InternalPort: 80, CPUMillicores: 250, MemoryBytes: 64 << 20,
+			Volumes: []models.AppVolume{
+				{Name: "data", ContainerPath: "/var/lib/web"},
+				{Name: "assets", ContainerPath: "/srv/assets", ReadOnly: true},
+			},
+		},
+		Replicas: &[]models.Placement{{ID: "web-replica-1", NodeID: "node-1"}, {ID: "web-replica-2", NodeID: "node-2"}},
+		Secrets:  &[]models.SecretInput{{SecretRef: models.SecretRef{Filename: "site.conf", MountPath: "/run/site.conf"}, Content: []byte(plaintext)}},
 	}
 	call := func(method, path string, input *appInput, code int) string {
 		t.Helper()
@@ -91,11 +181,20 @@ func TestApplicationCRUDDeliversSecretsOnlyToAssignedNodes(t *testing.T) {
 		}
 		return response
 	}
+	for _, volumes := range [][]models.AppVolume{
+		{{Name: "../data", ContainerPath: "/var/lib/web"}},
+		{{Name: "data", ContainerPath: "/"}},
+		{{Name: "data", ContainerPath: "/var/lib/web"}, {Name: "data", ContainerPath: "/var/lib/other"}},
+	} {
+		invalid := input
+		invalid.Volumes = volumes
+		call(http.MethodPost, appsPath, &invalid, http.StatusBadRequest)
+	}
 	var app models.App
 	if err := json.Unmarshal([]byte(call(http.MethodPost, appsPath, &input, http.StatusCreated)), &app); err != nil {
 		t.Fatal(err)
 	}
-	if app.ID == "" || app.ConfigVersion != 1 || len(app.Secrets) != 1 || len(app.Replicas) != 2 {
+	if app.ID == "" || app.ConfigVersion != 1 || len(app.Secrets) != 1 || len(app.Replicas) != 2 || len(app.Volumes) != 2 {
 		t.Fatalf("unexpected app on creation: %+v", app)
 	}
 	appPath := appsPath + "/" + app.ID
@@ -112,7 +211,11 @@ func TestApplicationCRUDDeliversSecretsOnlyToAssignedNodes(t *testing.T) {
 		p := update.Placements[0]
 		if p.NodeId != nodeID || p.PlacementId != placementID || p.AppId != app.ID || p.Spec.ConfigVersion != appVersion ||
 			p.Spec.CpuMillicores != 250 || p.Spec.MemoryBytes != 64<<20 ||
-			len(p.Spec.SecretFiles) != 1 || string(p.Spec.SecretFiles[0].Content) != plaintext {
+			len(p.Spec.SecretFiles) != 1 || string(p.Spec.SecretFiles[0].Content) != plaintext ||
+			len(p.Spec.Volumes) != 2 || p.Spec.Volumes[0].VolumeName != "data" ||
+			p.Spec.Volumes[0].ContainerPath != "/var/lib/web" || p.Spec.Volumes[0].ReadOnly ||
+			p.Spec.Volumes[1].VolumeName != "assets" || p.Spec.Volumes[1].ContainerPath != "/srv/assets" ||
+			!p.Spec.Volumes[1].ReadOnly {
 			t.Fatal("assigned agent did not receive expected app resources and decrypted secret")
 		}
 	}

@@ -161,6 +161,11 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 			return models.App{}, err
 		}
 	}
+	if change.SecretChanges != nil {
+		if err := PatchSecrets(ctx, tx, app.ID, *change.SecretChanges); err != nil {
+			return models.App{}, err
+		}
+	}
 	if app.Autoscaling != nil {
 		if err := saveScheduledApp(ctx, tx, app, config, change.Create); err != nil {
 			return models.App{}, err

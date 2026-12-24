@@ -67,4 +67,5 @@ message VolumeMount {
   string host_path = 1;      // Ej. /var/lib/paas/shared-storage/mi-app/data
   string container_path = 2; // Ej. /app/data
   bool read_only = 3;
+  string volume_name = 4;    // Nombre lógico, resuelto dentro del volumen Gluster compartido
 }

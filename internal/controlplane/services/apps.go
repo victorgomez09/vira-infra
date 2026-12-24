@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"net"
+	"path"
 	"regexp"
 	"strings"
 	"uuid"
@@ -16,9 +17,10 @@ var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 type AppInput struct {
 	models.AppConfig
-	Replicas    *[]models.Placement   `json:"replicas"`
-	Secrets     *[]models.SecretInput `json:"secrets"`
-	Autoscaling *models.Autoscaling   `json:"autoscaling"`
+	Replicas      *[]models.Placement        `json:"replicas"`
+	Secrets       *[]models.SecretInput      `json:"secrets"`
+	SecretChanges *models.SecretChangesInput `json:"secret_changes"`
+	Autoscaling   *models.Autoscaling        `json:"autoscaling"`
 }
 
 type AppRepository interface {
@@ -94,6 +96,18 @@ func (s Apps) save(ctx context.Context, id string, input AppInput, create bool) 
 			return models.App{}, models.ErrInvalidApp
 		}
 	}
+	volumeNames := make(map[string]bool, len(input.Volumes))
+	volumePaths := make(map[string]bool, len(input.Volumes))
+	if len(input.Volumes) > 32 {
+		return models.App{}, models.ErrInvalidApp
+	}
+	for _, volume := range input.Volumes {
+		if !validation.Identifier.MatchString(volume.Name) || volumeNames[volume.Name] ||
+			!validVolumeMountPath(volume.ContainerPath) || volumePaths[volume.ContainerPath] {
+			return models.App{}, models.ErrInvalidApp
+		}
+		volumeNames[volume.Name], volumePaths[volume.ContainerPath] = true, true
+	}
 	var replicas []models.Placement
 	if input.Replicas != nil {
 		replicas = *input.Replicas
@@ -112,13 +126,42 @@ func (s Apps) save(ctx context.Context, id string, input AppInput, create bool) 
 		Create: create, HasNodeToken: protected,
 	}
 	if input.Secrets != nil {
+		if input.SecretChanges != nil {
+			return models.App{}, models.ErrInvalidSecret
+		}
 		secrets, err := s.secrets.Seal(id, *input.Secrets)
 		if err != nil {
 			return models.App{}, err
 		}
 		mutation.Secrets = &secrets
 	}
+	if input.SecretChanges != nil {
+		if create {
+			return models.App{}, models.ErrInvalidSecret
+		}
+		changes := input.SecretChanges
+		upsert, err := s.secrets.Seal(id, changes.Upsert)
+		if err != nil {
+			return models.App{}, err
+		}
+		seen := make(map[string]bool, len(upsert)+len(changes.Delete))
+		for _, secret := range upsert {
+			seen[secret.Filename] = true
+		}
+		for _, name := range changes.Delete {
+			if !validation.Identifier.MatchString(name) || seen[name] {
+				return models.App{}, models.ErrInvalidSecret
+			}
+			seen[name] = true
+		}
+		mutation.SecretChanges = &models.SecretChanges{Upsert: upsert, Delete: changes.Delete}
+	}
 	return s.repo.SaveApp(ctx, mutation)
+}
+
+func validVolumeMountPath(value string) bool {
+	return strings.HasPrefix(value, "/") && value != "/" && path.Clean(value) == value &&
+		!strings.ContainsAny(value, ":\x00\r\n")
 }
 
 func ValidDomain(domain string) bool {

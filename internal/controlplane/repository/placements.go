@@ -73,6 +73,11 @@ func (s *PlacementStore) Snapshot(ctx context.Context, nodeID string, after *uin
 				InternalPort: app.InternalPort, HealthPath: app.HealthPath,
 				CpuMillicores: app.CPUMillicores, MemoryBytes: app.MemoryBytes, EnvVars: app.EnvVars,
 			}
+			for _, volume := range app.Volumes {
+				p.Spec.Volumes = append(p.Spec.Volumes, &pb.VolumeMount{
+					ContainerPath: volume.ContainerPath, ReadOnly: volume.ReadOnly, VolumeName: volume.Name,
+				})
+			}
 			p.Spec.RouteManaged = domain.Valid && domain.String != ""
 			if p.Spec.RouteManaged && (!routeCoordination || !selfFencing) && !observed {
 				return nil, fmt.Errorf("%w: %s", models.ErrRouteNode, nodeID)

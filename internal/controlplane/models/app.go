@@ -8,8 +8,15 @@ type AppConfig struct {
 	CPUMillicores uint64            `json:"cpu_millicores"`
 	MemoryBytes   uint64            `json:"memory_bytes"`
 	EnvVars       map[string]string `json:"env_vars,omitempty"`
+	Volumes       []AppVolume       `json:"volumes,omitempty"`
 	TargetArch    string            `json:"target_arch,omitempty"`
 	Domain        string            `json:"domain,omitempty"`
+}
+
+type AppVolume struct {
+	Name          string `json:"name"`
+	ContainerPath string `json:"container_path"`
+	ReadOnly      bool   `json:"read_only,omitempty"`
 }
 
 type Autoscaling struct {
@@ -30,8 +37,9 @@ type App struct {
 }
 
 type AppMutation struct {
-	App          App
-	Create       bool
-	Secrets      *[]EncryptedSecret
-	HasNodeToken map[string]bool
+	App           App
+	Create        bool
+	Secrets       *[]EncryptedSecret
+	SecretChanges *SecretChanges
+	HasNodeToken  map[string]bool
 }

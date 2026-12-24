@@ -542,6 +542,7 @@ type VolumeMount struct {
 	HostPath      string                 `protobuf:"bytes,1,opt,name=host_path,json=hostPath,proto3" json:"host_path,omitempty"`                // Ej. /var/lib/paas/shared-storage/mi-app/data
 	ContainerPath string                 `protobuf:"bytes,2,opt,name=container_path,json=containerPath,proto3" json:"container_path,omitempty"` // Ej. /app/data
 	ReadOnly      bool                   `protobuf:"varint,3,opt,name=read_only,json=readOnly,proto3" json:"read_only,omitempty"`
+	VolumeName    string                 `protobuf:"bytes,4,opt,name=volume_name,json=volumeName,proto3" json:"volume_name,omitempty"` // Nombre lógico, resuelto dentro del volumen Gluster compartido
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -595,6 +596,13 @@ func (x *VolumeMount) GetReadOnly() bool {
 		return x.ReadOnly
 	}
 	return false
+}
+
+func (x *VolumeMount) GetVolumeName() string {
+	if x != nil {
+		return x.VolumeName
+	}
+	return ""
 }
 
 var File_cluster_v1_workload_proto protoreflect.FileDescriptor
@@ -658,11 +666,13 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\bfilename\x18\x01 \x01(\tR\bfilename\x12\x1d\n" +
 	"\n" +
 	"mount_path\x18\x02 \x01(\tR\tmountPath\x12\x18\n" +
-	"\acontent\x18\x03 \x01(\fR\acontent\"n\n" +
+	"\acontent\x18\x03 \x01(\fR\acontent\"\x8f\x01\n" +
 	"\vVolumeMount\x12\x1b\n" +
 	"\thost_path\x18\x01 \x01(\tR\bhostPath\x12%\n" +
 	"\x0econtainer_path\x18\x02 \x01(\tR\rcontainerPath\x12\x1b\n" +
-	"\tread_only\x18\x03 \x01(\bR\breadOnlyB@Z>github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1b\x06proto3"
+	"\tread_only\x18\x03 \x01(\bR\breadOnly\x12\x1f\n" +
+	"\vvolume_name\x18\x04 \x01(\tR\n" +
+	"volumeNameB@Z>github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1b\x06proto3"
 
 var (
 	file_cluster_v1_workload_proto_rawDescOnce sync.Once

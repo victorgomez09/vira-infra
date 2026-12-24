@@ -1,4 +1,8 @@
-.PHONY: proto build-agent-arm64 build-agent-amd64 build-master
+.PHONY: proto build-agent-arm64 build-agent-amd64 build-master web-build
+
+web-build:
+	npm ci --prefix web
+	npm run build --prefix web
 
 proto:
 	rm -r pkg/pb

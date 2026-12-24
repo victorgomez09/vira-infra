@@ -10,6 +10,16 @@ type SecretInput struct {
 	Content []byte `json:"content_base64"`
 }
 
+type SecretChangesInput struct {
+	Upsert []SecretInput `json:"upsert"`
+	Delete []string      `json:"delete"`
+}
+
+type SecretChanges struct {
+	Upsert []EncryptedSecret
+	Delete []string
+}
+
 type EncryptedSecret struct {
 	SecretRef
 	Ciphertext []byte

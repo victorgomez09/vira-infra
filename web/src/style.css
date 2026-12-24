@@ -1,0 +1,9 @@
+@import "tailwindcss" source(none);
+@source "./";
+@plugin "daisyui" {
+  themes: dark --default;
+}
+
+body {
+  min-width: 320px;
+}

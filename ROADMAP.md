@@ -99,6 +99,26 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
 
 El control plane vive en `cmd/control-plane` y comparte `internal/controlplane` entre Gin (REST) y gRPC. SQLite usa WAL y una conexión para serializar escrituras.
 
+### Panel local
+
+El panel Svelte se incluye en el binario del control plane y escucha por defecto en `http://127.0.0.1:8081`; `DASHBOARD_ADDR` permite cambiar el puerto o la dirección, siempre que sea loopback. No expongas este servidor HTTP mediante un proxy remoto: el panel aún no admite HTTPS ni sesiones seguras para acceso remoto. La API y gRPC mantienen sus credenciales y direcciones anteriores.
+
+Antes de entrar, crea un administrador desde una terminal local, usando la misma configuración y `SQLITE_PATH` que el control plane:
+
+```sh
+go run ./cmd/control-plane create-user admin admin
+# Opcional: usuario de solo lectura
+go run ./cmd/control-plane create-user lector viewer
+```
+
+El comando solicita y confirma la contraseña sin mostrarla; debe tener entre 12 y 1024 bytes. Los usuarios se guardan en SQLite con contraseñas derivadas mediante Argon2id. `admin` puede consultar nodos y crear, actualizar o borrar aplicaciones; `viewer` solo puede consultar. Los lectores pueden ver la configuración de las aplicaciones, incluidas las variables de entorno, por lo que estas no deben contener secretos. La administración de usuarios se hace por ahora mediante el comando local; no hay recuperación de contraseña ni gestión de usuarios desde el panel. Las sesiones caducan a las 12 horas.
+
+El panel Svelte y TypeScript consulta nodos y placements y permite gestionar aplicaciones mediante formularios, incluyendo réplicas, variables, secretos y volúmenes compartidos. Los secretos guardados no se muestran; se pueden añadir, sustituir por nombre o eliminar sin modificar los demás. El aprovisionamiento automático de nodos por SSH aún no está disponible. El diseño de usuario y permisos es independiente del token de administración de la API. Para reconstruir los archivos integrados después de editar [web/](./web/), ejecuta `make web-build`; esto requiere Node.js y npm. Los archivos compilados se incluyen en el repositorio para que la compilación Go no requiera Node.
+
+El administrador puede comprobar la conexión SSH a un servidor sin modificarlo: configura `SSH_IDENTITY_FILE` con la ruta de una clave privada sin contraseña y `SSH_KNOWN_HOSTS_FILE` con un archivo `known_hosts` cuya huella se haya verificado previamente por un canal de confianza. La prueba rechaza hosts desconocidos o cuya clave haya cambiado. Solo consulta el kernel, la arquitectura y el identificador de distribución; no instala paquetes, no configura WireGuard ni incorpora el nodo al clúster.
+
+Al actualizar una aplicación, la API acepta `secret_changes` con `upsert` (secretos completos, incluido `content_base64`) y `delete` (nombres). Los cambios se aplican atómicamente a los secretos existentes; no puede combinarse con `secrets`, que sigue reemplazando la lista completa. No se devuelve el contenido de los secretos.
+
 1. En el control plane, configura `API_TOKEN` y `JOIN_TOKEN` con valores fuertes y distintos y ejecuta `go run ./cmd/control-plane`. Puedes exportarlos o copiar `.env.example` a `.env` en el directorio desde el que arrancas el proceso, protegerlo con `chmod 600 .env` y editarlo. El archivo `.env` es opcional, está excluido de Git y un archivo mal formado impide arrancar. Las variables del proceso prevalecen sobre el archivo, incluso si están vacías; una dirección o ruta vacía utiliza su valor por defecto. Por defecto, REST escucha en `127.0.0.1:8080`, gRPC en `127.0.0.1:50051` y SQLite guarda los datos en `control-plane.db`. Se pueden cambiar con `HTTP_ADDR`, `GRPC_ADDR` y `SQLITE_PATH`.
 2. Para agentes remotos, pon `GRPC_ADDR` en la IP WireGuard del control plane y limita el puerto a esa red. Por defecto gRPC no añade TLS. Mantén REST en loopback o detrás de un proxy HTTPS; la API permite ejecutar workloads y debe reservarse para administradores de confianza.
 3. En el modo sin TLS, en el nodo con Docker exporta `CONTROL_PLANE_ADDR` (IP WireGuard del control plane y puerto), el mismo `JOIN_TOKEN` y `WG_IP` (IP WireGuard del nodo). Ejecuta `go run ./cmd/agent`. `DATA_DIR` guarda la identidad persistente y por defecto es `/var/lib/paas`.
@@ -138,7 +158,7 @@ El cifrado y las restricciones descritos se aplican al tráfico que usa las IP d
 | `GET /api/v1/nodes` | Nodos, métricas y último heartbeat; muestra `offline` tras 15 s sin contacto. |
 | `GET /api/v1/nodes/:nodeID/placements` | Revisión y configuración deseada junto con el último estado observado. |
 | `PUT /api/v1/nodes/:nodeID/placements` | Reemplaza la lista de placements manuales de un nodo. No modifica los gestionados por una app. |
-| `GET /api/v1/apps` | Lista las apps, sus réplicas y los nombres y rutas de montaje de sus secretos. |
+| `GET /api/v1/apps` | Lista las apps, sus réplicas, secretos y volúmenes configurados. |
 | `POST /api/v1/apps` | Crea una app y sus réplicas. |
 | `GET`, `PUT`, `DELETE /api/v1/apps/:appID` | Consulta, actualiza o elimina una app. |
 
@@ -156,6 +176,21 @@ Usa `{"placements":[]}` para retirar las asignaciones manuales del nodo. Increme
 ### Aplicaciones, réplicas y secretos
 
 SQLite ejecuta al arrancar las migraciones versionadas de `internal/controlplane/migrations`. Las bases existentes conservan sus nodos y placements manuales; haz una copia de seguridad antes de actualizar una instalación.
+
+#### Volúmenes compartidos GlusterFS
+
+GlusterFS debe estar aprovisionado y montado previamente por el administrador en cada nodo que pueda ejecutar la aplicación. En cada agente configura `SHARED_STORAGE_ROOT` con la ruta del punto de montaje; el valor predeterminado es `/var/lib/paas/shared-storage`. El agente solo acepta un mount cuyo tipo reportado por Linux sea `fuse.glusterfs` o `glusterfs`; si no está montado, el contenedor no arranca y evita escribir los datos en el disco local por accidente.
+
+Declara volúmenes en la configuración de una aplicación con `name`, `container_path` y opcionalmente `read_only`, por ejemplo:
+
+```json
+"volumes": [
+  {"name": "data", "container_path": "/var/lib/web"},
+  {"name": "assets", "container_path": "/srv/assets", "read_only": true}
+]
+```
+
+Cada réplica monta el mismo directorio GlusterFS `<SHARED_STORAGE_ROOT>/<app_id>/<name>`, por lo que ve los datos compartidos aunque se reprograme en otro nodo. El agente crea estos subdirectorios cuando arranca el contenedor. Cambiar o quitar un volumen, o eliminar la aplicación, no borra los datos; la limpieza y las copias de seguridad quedan a cargo del administrador. Un cambio de volumen incrementa `config_version` y participa en el rolling update normal.
 
 Elige un `node_id` registrado para cada réplica. Los `placement_id` son únicos en todo el clúster:
 
