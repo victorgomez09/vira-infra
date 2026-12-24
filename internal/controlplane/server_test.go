@@ -123,6 +123,25 @@ func TestFencingAgentReceivesHeartbeatAcknowledgements(t *testing.T) {
 	}
 }
 
+func TestRequireIndividualNodeTokens(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	token := strings.Repeat("a", 32)
+	secrets, err := NewSecretService("", `{"node-1":"`+token+`"}`, "api-token", "join-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, rpc, stop := startControlPlane(t, ctx, filepath.Join(t.TempDir(), "cluster.db"), secrets, true)
+	defer stop()
+
+	stream := connectNode(t, ctx, rpc, "other-node", "join-token")
+	if _, err := stream.Recv(); status.Code(err) != codes.Unauthenticated {
+		t.Fatalf("shared token should be rejected: %v", err)
+	}
+	stream = connectAgent(t, ctx, rpc, token)
+	receiveDesired(t, stream)
+}
+
 func TestObservedTransitionsDoNotChangeDesiredRevision(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -186,13 +205,16 @@ func TestObservedTransitionsDoNotChangeDesiredRevision(t *testing.T) {
 	report(&pb.PlacementStatus{State: "running", HealthStatus: "healthy", ObservedConfigVersion: 2, ContainerId: "updated"}, 2, 2)
 }
 
-func startControlPlane(t *testing.T, ctx context.Context, path string, secrets SecretService) (http.Handler, pb.ClusterControlClient, func()) {
+func startControlPlane(t *testing.T, ctx context.Context, path string, secrets SecretService, requireNodeTokens ...bool) (http.Handler, pb.ClusterControlClient, func()) {
 	t.Helper()
 	store, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	server := NewServer(store, "api-token", "join-token", secrets)
+	if len(requireNodeTokens) > 0 && requireNodeTokens[0] {
+		server.RequireNodeTokens()
+	}
 	grpcServer := grpc.NewServer(grpc.WaitForHandlers(true))
 	pb.RegisterClusterControlServer(grpcServer, server)
 	listener := bufconn.Listen(1 << 20)

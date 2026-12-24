@@ -10,12 +10,18 @@ import (
 
 type Server struct {
 	pb.UnimplementedClusterControlServer
-	state     stateService
-	apps      services.Apps
-	secrets   SecretService
-	apiToken  [32]byte
-	joinToken [32]byte
-	proxy     *ProxyController
+	state             stateService
+	apps              services.Apps
+	secrets           SecretService
+	apiToken          [32]byte
+	joinToken         [32]byte
+	proxy             *ProxyController
+	requireNodeTokens bool
+	mesh              *meshService
+}
+
+func (s *Server) RequireNodeTokens() {
+	s.requireNodeTokens = true
 }
 
 func (s *Server) SetProxy(proxy *ProxyController) {

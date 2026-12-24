@@ -6,6 +6,30 @@ option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;cluste
 
 import "cluster/v1/workload.proto";
 
+message MeshRegistration {
+  string node_id = 1;
+  string token = 2;
+  string public_key = 3;
+  string endpoint_ip = 4;
+  uint32 listen_port = 5;
+}
+
+message MeshPeer {
+  string node_id = 1;
+  string public_key = 2;
+  string endpoint = 3;
+  string node_ip = 4;
+  string container_subnet = 5;
+}
+
+message MeshState {
+  string node_ip = 1;
+  string container_subnet = 2;
+  string node_pool = 3;
+  string container_pool = 4;
+  repeated MeshPeer peers = 5;
+}
+
 // Mensajes del Worker Agent hacia el Control Plane
 message AgentToControl {
     oneof payload {

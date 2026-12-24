@@ -21,11 +21,20 @@ func (s *Server) StreamSync(stream pb.ClusterControl_StreamSyncServer) error {
 		return status.Error(codes.InvalidArgument, "first message must be a handshake")
 	}
 	private, accepted := s.secrets.Authenticate(h.NodeId, h.JoinToken, s.joinToken)
-	if !accepted {
+	if !accepted || (s.requireNodeTokens && !private) {
 		return status.Error(codes.Unauthenticated, "invalid join token")
 	}
 
 	ctx := stream.Context()
+	if s.mesh != nil {
+		matches, err := s.mesh.matchesNode(ctx, h.NodeId, h.WgIp)
+		if err != nil {
+			return syncError(h.NodeId, err)
+		}
+		if !matches {
+			return status.Error(codes.FailedPrecondition, "node has not registered its assigned mesh IP")
+		}
+	}
 	update, err := s.state.connect(ctx, h, private)
 	if err != nil {
 		return syncError(h.NodeId, err)

@@ -13,6 +13,13 @@ type Config struct {
 	SQLitePath           string
 	HTTPAddr             string
 	GRPCAddr             string
+	GRPCTLSCert          string
+	GRPCTLSKey           string
+	GRPCTLSAutoDir       string
+	GRPCTLSServerName    string
+	MeshEnabled          string
+	MeshNodeCIDR         string
+	MeshContainerCIDR    string
 	AppSecretsKey        string
 	NodeTokens           string
 	RouteProxy           string
@@ -59,6 +66,13 @@ func load(path string, lookup func(string) (string, bool)) (Config, error) {
 		SQLitePath:           get("SQLITE_PATH", "control-plane.db"),
 		HTTPAddr:             get("HTTP_ADDR", "127.0.0.1:8080"),
 		GRPCAddr:             get("GRPC_ADDR", "127.0.0.1:50051"),
+		GRPCTLSCert:          get("GRPC_TLS_CERT", ""),
+		GRPCTLSKey:           get("GRPC_TLS_KEY", ""),
+		GRPCTLSAutoDir:       get("GRPC_TLS_AUTO_DIR", ""),
+		GRPCTLSServerName:    get("GRPC_TLS_SERVER_NAME", ""),
+		MeshEnabled:          get("MESH_ENABLED", "false"),
+		MeshNodeCIDR:         get("MESH_NODE_CIDR", "10.245.0.0/16"),
+		MeshContainerCIDR:    get("MESH_CONTAINER_CIDR", "10.246.0.0/16"),
 		AppSecretsKey:        get("APP_SECRETS_KEY", ""),
 		NodeTokens:           get("NODE_TOKENS", ""),
 		RouteProxy:           get("ROUTE_PROXY", ""),

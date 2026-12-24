@@ -30,13 +30,17 @@ type ManagedContainer struct {
 	ConfigVersion uint32
 	State         string
 	HostPort      uint32
+	ContainerIP   string
 }
 
 type DockerRuntime struct {
 	cli        *client.Client
 	cpuMu      sync.Mutex
 	cpuSamples map[string]container.CPUStats
+	meshIP     netip.Addr
 }
+
+const meshNetworkName = "vira-mesh"
 
 func NewDockerRuntime() (*DockerRuntime, error) {
 	cli, err := client.New()
@@ -106,6 +110,12 @@ func (d *DockerRuntime) ListManaged(ctx context.Context) ([]ManagedContainer, er
 				hostPort = uint32(c.Ports[0].PublicPort)
 			}
 			configVersion, _ := strconv.Atoi(c.Labels["paas.config.version"])
+			containerIP := ""
+			if c.NetworkSettings != nil {
+				if endpoint := c.NetworkSettings.Networks[meshNetworkName]; endpoint != nil && endpoint.IPAddress.IsValid() {
+					containerIP = endpoint.IPAddress.String()
+				}
+			}
 			managed = append(managed, ManagedContainer{
 				ContainerID:   c.ID,
 				PlacementID:   c.Labels["paas.placement.id"],
@@ -113,6 +123,7 @@ func (d *DockerRuntime) ListManaged(ctx context.Context) ([]ManagedContainer, er
 				ConfigVersion: uint32(configVersion),
 				State:         string(c.State), // "running", "exited", ... (c.Status is a human-readable string)
 				HostPort:      hostPort,
+				ContainerIP:   containerIP,
 			})
 		}
 	}
@@ -185,6 +196,10 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 				"max-file": "3",
 			},
 		},
+	}
+	if d.meshIP.IsValid() {
+		containerConfig.NetworkMode = container.NetworkMode(meshNetworkName)
+		containerConfig.PortBindings[containerPort][0].HostIP = d.meshIP
 	}
 
 	env := make([]string, 0, len(placement.Spec.EnvVars))

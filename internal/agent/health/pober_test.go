@@ -63,3 +63,17 @@ func TestProbeFromReplacedContainerDoesNotMarkNewContainerHealthy(t *testing.T) 
 type probeTransport func(*http.Request) (*http.Response, error)
 
 func (tr probeTransport) RoundTrip(r *http.Request) (*http.Response, error) { return tr(r) }
+
+func TestProbeUsesConfiguredNodeIP(t *testing.T) {
+	p := NewProber()
+	p.SetHost("10.245.0.1")
+	target := Target{PlacementId: "test", HostPort: 8080, HealthPath: "/health"}
+	p.client.Transport = probeTransport(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host != "10.245.0.1:8080" {
+			t.Errorf("unexpected health target %s", r.URL.Host)
+		}
+		return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(""))}, nil
+	})
+	p.Register(target)
+	p.probe(p.records[targetKey{target.PlacementId, target.HostPort}])
+}

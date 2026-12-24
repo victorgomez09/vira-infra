@@ -2,8 +2,9 @@ package health
 
 import (
 	"context"
-	"fmt"
+	"net"
 	"net/http"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -36,13 +37,20 @@ type Prober struct {
 	mu      sync.RWMutex
 	records map[targetKey]*record
 	client  *http.Client
+	host    string
 }
 
 func NewProber() *Prober {
 	return &Prober{
 		records: make(map[targetKey]*record),
-		client:  &http.Client{Timeout: 2 * time.Second},
+		client:  &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{}},
+		host:    "127.0.0.1",
 	}
+}
+
+// SetHost must be called before Start.
+func (p *Prober) SetHost(host string) {
+	p.host = host
 }
 
 func (p *Prober) Register(target Target) {
@@ -115,7 +123,7 @@ func (p *Prober) Start(ctx context.Context, interval time.Duration) {
 
 func (p *Prober) probe(rec *record) {
 	target := rec.target
-	url := "http://" + fmt.Sprintf("%s:%d%s", "127.0.0.1", target.HostPort, target.HealthPath)
+	url := "http://" + net.JoinHostPort(p.host, strconv.FormatUint(uint64(target.HostPort), 10)) + target.HealthPath
 	resp, err := p.client.Get(url)
 	if resp != nil {
 		defer resp.Body.Close()

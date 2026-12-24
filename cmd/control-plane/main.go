@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -9,13 +10,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
 	"github.com/victorgomez09/vira-infra/internal/controlplane"
 	"github.com/victorgomez09/vira-infra/internal/controlplane/config"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/tlsidentity"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/keepalive"
 )
 
@@ -31,6 +35,41 @@ func run(ctx context.Context) (err error) {
 	cfg, err := config.Load(".env")
 	if err != nil {
 		return err
+	}
+	manualTLS := cfg.GRPCTLSCert != "" || cfg.GRPCTLSKey != ""
+	autoTLS := cfg.GRPCTLSAutoDir != ""
+	meshEnabled, err := strconv.ParseBool(cfg.MeshEnabled)
+	if err != nil {
+		return fmt.Errorf("invalid MESH_ENABLED: %w", err)
+	}
+	if meshEnabled && !manualTLS && !autoTLS {
+		return errors.New("MESH_ENABLED requires gRPC TLS")
+	}
+	if cfg.GRPCTLSServerName != "" && !autoTLS {
+		return errors.New("GRPC_TLS_SERVER_NAME requires GRPC_TLS_AUTO_DIR")
+	}
+	if manualTLS && autoTLS {
+		return errors.New("GRPC_TLS_AUTO_DIR cannot be combined with GRPC_TLS_CERT or GRPC_TLS_KEY")
+	}
+	if manualTLS && (cfg.GRPCTLSCert == "" || cfg.GRPCTLSKey == "") {
+		return errors.New("GRPC_TLS_CERT and GRPC_TLS_KEY must both be set")
+	}
+	var grpcOptions []grpc.ServerOption
+	if manualTLS {
+		creds, err := credentials.NewServerTLSFromFile(cfg.GRPCTLSCert, cfg.GRPCTLSKey)
+		if err != nil {
+			return fmt.Errorf("configure gRPC TLS: %w", err)
+		}
+		grpcOptions = append(grpcOptions, grpc.Creds(creds))
+	}
+	if autoTLS {
+		cert, err := tlsidentity.LoadOrCreate(cfg.GRPCTLSAutoDir, cfg.GRPCTLSServerName)
+		if err != nil {
+			return fmt.Errorf("configure automatic gRPC TLS: %w", err)
+		}
+		grpcOptions = append(grpcOptions, grpc.Creds(credentials.NewTLS(&tls.Config{
+			MinVersion: tls.VersionTLS12, Certificates: []tls.Certificate{cert},
+		})))
 	}
 	apiToken, joinToken := cfg.APIToken, cfg.JoinToken
 	if apiToken == "" || joinToken == "" || apiToken == joinToken {
@@ -49,6 +88,14 @@ func run(ctx context.Context) (err error) {
 		return fmt.Errorf("check SQLite secrets: %w", err)
 	}
 	server := controlplane.NewServer(store, apiToken, joinToken, secrets)
+	if meshEnabled {
+		if err := server.EnableMesh(ctx, store, cfg.MeshNodeCIDR, cfg.MeshContainerCIDR); err != nil {
+			return fmt.Errorf("configure managed mesh: %w", err)
+		}
+	}
+	if manualTLS || autoTLS {
+		server.RequireNodeTokens()
+	}
 	if err := store.ResetRouteApprovals(ctx); err != nil {
 		return fmt.Errorf("reset route approvals: %w", err)
 	}
@@ -99,9 +146,10 @@ func run(ctx context.Context) (err error) {
 		Handler: server.Router(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	grpcServer := grpc.NewServer(grpc.WaitForHandlers(true), grpc.KeepaliveEnforcementPolicy(
+	grpcOptions = append(grpcOptions, grpc.WaitForHandlers(true), grpc.KeepaliveEnforcementPolicy(
 		keepalive.EnforcementPolicy{MinTime: 10 * time.Second},
 	))
+	grpcServer := grpc.NewServer(grpcOptions...)
 	pb.RegisterClusterControlServer(grpcServer, server)
 	errs := make(chan error, 2)
 	go func() { errs <- httpServer.Serve(rest) }()

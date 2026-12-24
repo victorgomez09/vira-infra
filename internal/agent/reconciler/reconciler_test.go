@@ -816,6 +816,7 @@ func TestBuildObservedPlacements(t *testing.T) {
 		container("old", "rolling", 1, "running", 1000),
 		container("new", "rolling", 2, "running", 2000),
 	}
+	e.rt.containers[0].ContainerIP = "10.246.0.2"
 	e.prober.status["running"] = health.StatusHealthy
 	e.r.recordFailure("pending", errors.New("pull failed"))
 	e.desire(
@@ -837,7 +838,7 @@ func TestBuildObservedPlacements(t *testing.T) {
 	}
 
 	r := got["running"]
-	if r.State != "running" || r.ContainerId != "run" || r.ObservedConfigVersion != 3 || r.HostPort != 7777 ||
+	if r.State != "running" || r.ContainerId != "run" || r.ObservedConfigVersion != 3 || r.HostPort != 7777 || r.ContainerIp != "10.246.0.2" ||
 		r.HealthStatus != health.StatusHealthy || r.CpuPercent != 12.5 || r.MemoryMb != 64 {
 		t.Fatalf("unexpected running status: %+v", r)
 	}

@@ -19,6 +19,7 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
+	ClusterControl_RefreshMesh_FullMethodName = "/cluster.v1.ClusterControl/RefreshMesh"
 	ClusterControl_StreamSync_FullMethodName  = "/cluster.v1.ClusterControl/StreamSync"
 	ClusterControl_WatchRoutes_FullMethodName = "/cluster.v1.ClusterControl/WatchRoutes"
 )
@@ -27,6 +28,8 @@ const (
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type ClusterControlClient interface {
+	// Authenticated bootstrap and peer discovery for the managed WireGuard mesh.
+	RefreshMesh(ctx context.Context, in *MeshRegistration, opts ...grpc.CallOption) (*MeshState, error)
 	// Canal bidireccional persistente entre Worker Agent y Control Plane
 	StreamSync(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentToControl, ControlToAgent], error)
 	// Canal de suscripcion para el Edge Proxy (recibe cambios de rutas L7 en tiempo real)
@@ -39,6 +42,16 @@ type clusterControlClient struct {
 
 func NewClusterControlClient(cc grpc.ClientConnInterface) ClusterControlClient {
 	return &clusterControlClient{cc}
+}
+
+func (c *clusterControlClient) RefreshMesh(ctx context.Context, in *MeshRegistration, opts ...grpc.CallOption) (*MeshState, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(MeshState)
+	err := c.cc.Invoke(ctx, ClusterControl_RefreshMesh_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (c *clusterControlClient) StreamSync(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentToControl, ControlToAgent], error) {
@@ -77,6 +90,8 @@ type ClusterControl_WatchRoutesClient = grpc.ServerStreamingClient[RouteTableUpd
 // All implementations must embed UnimplementedClusterControlServer
 // for forward compatibility.
 type ClusterControlServer interface {
+	// Authenticated bootstrap and peer discovery for the managed WireGuard mesh.
+	RefreshMesh(context.Context, *MeshRegistration) (*MeshState, error)
 	// Canal bidireccional persistente entre Worker Agent y Control Plane
 	StreamSync(grpc.BidiStreamingServer[AgentToControl, ControlToAgent]) error
 	// Canal de suscripcion para el Edge Proxy (recibe cambios de rutas L7 en tiempo real)
@@ -91,6 +106,9 @@ type ClusterControlServer interface {
 // pointer dereference when methods are called.
 type UnimplementedClusterControlServer struct{}
 
+func (UnimplementedClusterControlServer) RefreshMesh(context.Context, *MeshRegistration) (*MeshState, error) {
+	return nil, status.Error(codes.Unimplemented, "method RefreshMesh not implemented")
+}
 func (UnimplementedClusterControlServer) StreamSync(grpc.BidiStreamingServer[AgentToControl, ControlToAgent]) error {
 	return status.Error(codes.Unimplemented, "method StreamSync not implemented")
 }
@@ -118,6 +136,24 @@ func RegisterClusterControlServer(s grpc.ServiceRegistrar, srv ClusterControlSer
 	s.RegisterService(&ClusterControl_ServiceDesc, srv)
 }
 
+func _ClusterControl_RefreshMesh_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MeshRegistration)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).RefreshMesh(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_RefreshMesh_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).RefreshMesh(ctx, req.(*MeshRegistration))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _ClusterControl_StreamSync_Handler(srv interface{}, stream grpc.ServerStream) error {
 	return srv.(ClusterControlServer).StreamSync(&grpc.GenericServerStream[AgentToControl, ControlToAgent]{ServerStream: stream})
 }
@@ -142,7 +178,12 @@ type ClusterControl_WatchRoutesServer = grpc.ServerStreamingServer[RouteTableUpd
 var ClusterControl_ServiceDesc = grpc.ServiceDesc{
 	ServiceName: "cluster.v1.ClusterControl",
 	HandlerType: (*ClusterControlServer)(nil),
-	Methods:     []grpc.MethodDesc{},
+	Methods: []grpc.MethodDesc{
+		{
+			MethodName: "RefreshMesh",
+			Handler:    _ClusterControl_RefreshMesh_Handler,
+		},
+	},
 	Streams: []grpc.StreamDesc{
 		{
 			StreamName:    "StreamSync",

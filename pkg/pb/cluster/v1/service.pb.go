@@ -25,25 +25,30 @@ var File_cluster_v1_service_proto protoreflect.FileDescriptor
 const file_cluster_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"\x18cluster/v1/service.proto\x12\n" +
-	"cluster.v1\x1a\x16cluster/v1/agent.proto\x1a\x16cluster/v1/proxy.proto2\xa5\x01\n" +
-	"\x0eClusterControl\x12H\n" +
+	"cluster.v1\x1a\x16cluster/v1/agent.proto\x1a\x16cluster/v1/proxy.proto2\xe9\x01\n" +
+	"\x0eClusterControl\x12B\n" +
+	"\vRefreshMesh\x12\x1c.cluster.v1.MeshRegistration\x1a\x15.cluster.v1.MeshState\x12H\n" +
 	"\n" +
 	"StreamSync\x12\x1a.cluster.v1.AgentToControl\x1a\x1a.cluster.v1.ControlToAgent(\x010\x01\x12I\n" +
 	"\vWatchRoutes\x12\x1a.cluster.v1.ProxyHandshake\x1a\x1c.cluster.v1.RouteTableUpdate0\x01B@Z>github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1b\x06proto3"
 
 var file_cluster_v1_service_proto_goTypes = []any{
-	(*AgentToControl)(nil),   // 0: cluster.v1.AgentToControl
-	(*ProxyHandshake)(nil),   // 1: cluster.v1.ProxyHandshake
-	(*ControlToAgent)(nil),   // 2: cluster.v1.ControlToAgent
-	(*RouteTableUpdate)(nil), // 3: cluster.v1.RouteTableUpdate
+	(*MeshRegistration)(nil), // 0: cluster.v1.MeshRegistration
+	(*AgentToControl)(nil),   // 1: cluster.v1.AgentToControl
+	(*ProxyHandshake)(nil),   // 2: cluster.v1.ProxyHandshake
+	(*MeshState)(nil),        // 3: cluster.v1.MeshState
+	(*ControlToAgent)(nil),   // 4: cluster.v1.ControlToAgent
+	(*RouteTableUpdate)(nil), // 5: cluster.v1.RouteTableUpdate
 }
 var file_cluster_v1_service_proto_depIdxs = []int32{
-	0, // 0: cluster.v1.ClusterControl.StreamSync:input_type -> cluster.v1.AgentToControl
-	1, // 1: cluster.v1.ClusterControl.WatchRoutes:input_type -> cluster.v1.ProxyHandshake
-	2, // 2: cluster.v1.ClusterControl.StreamSync:output_type -> cluster.v1.ControlToAgent
-	3, // 3: cluster.v1.ClusterControl.WatchRoutes:output_type -> cluster.v1.RouteTableUpdate
-	2, // [2:4] is the sub-list for method output_type
-	0, // [0:2] is the sub-list for method input_type
+	0, // 0: cluster.v1.ClusterControl.RefreshMesh:input_type -> cluster.v1.MeshRegistration
+	1, // 1: cluster.v1.ClusterControl.StreamSync:input_type -> cluster.v1.AgentToControl
+	2, // 2: cluster.v1.ClusterControl.WatchRoutes:input_type -> cluster.v1.ProxyHandshake
+	3, // 3: cluster.v1.ClusterControl.RefreshMesh:output_type -> cluster.v1.MeshState
+	4, // 4: cluster.v1.ClusterControl.StreamSync:output_type -> cluster.v1.ControlToAgent
+	5, // 5: cluster.v1.ClusterControl.WatchRoutes:output_type -> cluster.v1.RouteTableUpdate
+	3, // [3:6] is the sub-list for method output_type
+	0, // [0:3] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name

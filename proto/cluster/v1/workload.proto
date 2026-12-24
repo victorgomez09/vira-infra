@@ -47,6 +47,7 @@ message PlacementStatus {
     string rollback_container_id = 12;
     string ready_request_id = 13;
     string rollback_request_id = 14;
+    string container_ip = 15; // IP del contenedor en la red gestionada, si existe
 }
 
 message BackendStatus {

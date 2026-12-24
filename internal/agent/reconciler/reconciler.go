@@ -258,6 +258,7 @@ func (r *Reconciler) BuildObservedPlacements(ctx context.Context) []*pb.Placemen
 			status.ContainerId = c.ContainerID
 			status.ObservedConfigVersion = c.ConfigVersion
 			status.HostPort = c.HostPort
+			status.ContainerIp = c.ContainerIP
 
 			if c.State == "running" {
 				status.State = "running"

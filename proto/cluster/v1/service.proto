@@ -8,6 +8,9 @@ import "cluster/v1/agent.proto";
 import "cluster/v1/proxy.proto";
 
 service ClusterControl {
+  // Authenticated bootstrap and peer discovery for the managed WireGuard mesh.
+  rpc RefreshMesh(MeshRegistration) returns (MeshState);
+
   // Canal bidireccional persistente entre Worker Agent y Control Plane
   rpc StreamSync(stream AgentToControl) returns (stream ControlToAgent);
 

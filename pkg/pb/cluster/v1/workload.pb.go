@@ -269,6 +269,7 @@ type PlacementStatus struct {
 	RollbackContainerId   string                 `protobuf:"bytes,12,opt,name=rollback_container_id,json=rollbackContainerId,proto3" json:"rollback_container_id,omitempty"`
 	ReadyRequestId        string                 `protobuf:"bytes,13,opt,name=ready_request_id,json=readyRequestId,proto3" json:"ready_request_id,omitempty"`
 	RollbackRequestId     string                 `protobuf:"bytes,14,opt,name=rollback_request_id,json=rollbackRequestId,proto3" json:"rollback_request_id,omitempty"`
+	ContainerIp           string                 `protobuf:"bytes,15,opt,name=container_ip,json=containerIp,proto3" json:"container_ip,omitempty"` // IP del contenedor en la red gestionada, si existe
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -397,6 +398,13 @@ func (x *PlacementStatus) GetReadyRequestId() string {
 func (x *PlacementStatus) GetRollbackRequestId() string {
 	if x != nil {
 		return x.RollbackRequestId
+	}
+	return ""
+}
+
+func (x *PlacementStatus) GetContainerIp() string {
+	if x != nil {
+		return x.ContainerIp
 	}
 	return ""
 }
@@ -621,7 +629,7 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x19route_rejected_request_id\x18\x0f \x01(\tR\x16routeRejectedRequestId\x1a:\n" +
 	"\fEnvVarsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xd7\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfa\x04\n" +
 	"\x0fPlacementStatus\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x126\n" +
 	"\x17observed_config_version\x18\x02 \x01(\rR\x15observedConfigVersion\x12\x14\n" +
@@ -638,7 +646,8 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x11previous_backends\x18\v \x03(\v2\x19.cluster.v1.BackendStatusR\x10previousBackends\x122\n" +
 	"\x15rollback_container_id\x18\f \x01(\tR\x13rollbackContainerId\x12(\n" +
 	"\x10ready_request_id\x18\r \x01(\tR\x0ereadyRequestId\x12.\n" +
-	"\x13rollback_request_id\x18\x0e \x01(\tR\x11rollbackRequestId\"\x9b\x01\n" +
+	"\x13rollback_request_id\x18\x0e \x01(\tR\x11rollbackRequestId\x12!\n" +
+	"\fcontainer_ip\x18\x0f \x01(\tR\vcontainerIp\"\x9b\x01\n" +
 	"\rBackendStatus\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12%\n" +
 	"\x0econfig_version\x18\x02 \x01(\rR\rconfigVersion\x12\x1b\n" +

@@ -52,8 +52,8 @@ func TestMigrationsUpgradeExistingUnversionedSQLite(t *testing.T) {
 			t.Fatalf("migration did not preserve the old assignment: %s", protojson.Format(view))
 		}
 		var applied int
-		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != 4 {
-			t.Fatalf("expected four migrations applied once each, got %d: %v", applied, err)
+		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != 5 {
+			t.Fatalf("expected five migrations applied once each, got %d: %v", applied, err)
 		}
 		if err := store.Close(); err != nil {
 			t.Fatal(err)

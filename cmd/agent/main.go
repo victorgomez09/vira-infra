@@ -17,12 +17,14 @@ import (
 	"uuid"
 
 	"github.com/victorgomez09/vira-infra/internal/agent/health"
+	"github.com/victorgomez09/vira-infra/internal/agent/mesh"
 	"github.com/victorgomez09/vira-infra/internal/agent/reconciler"
 	"github.com/victorgomez09/vira-infra/internal/agent/runtime"
 	"github.com/victorgomez09/vira-infra/internal/agent/secrets"
 	"github.com/victorgomez09/vira-infra/internal/agent/telemetry"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials"
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/keepalive"
 )
@@ -41,8 +43,24 @@ func main() {
 	if addr == "" || token == "" {
 		log.Fatal("CONTROL_PLANE_ADDR and JOIN_TOKEN must be set")
 	}
-	if _, err := netip.ParseAddr(wgIP); err != nil {
-		log.Fatal("WG_IP must be a valid WireGuard IP address")
+	meshEnabled := false
+	if value := os.Getenv("MESH_ENABLED"); value != "" {
+		var err error
+		meshEnabled, err = strconv.ParseBool(value)
+		if err != nil {
+			log.Fatalf("invalid MESH_ENABLED: %v", err)
+		}
+	}
+	if !meshEnabled {
+		if _, err := netip.ParseAddr(wgIP); err != nil {
+			log.Fatal("WG_IP must be a valid WireGuard IP address")
+		}
+	} else if os.Getenv("CONTROL_PLANE_CA") == "" {
+		log.Fatal("MESH_ENABLED requires CONTROL_PLANE_CA")
+	}
+	transport, err := controlCredentials(os.Getenv("CONTROL_PLANE_CA"))
+	if err != nil {
+		log.Fatalf("configure control plane transport: %v", err)
 	}
 	selfFencing := false
 	if value := os.Getenv("SELF_FENCING"); value != "" {
@@ -51,6 +69,9 @@ func main() {
 		if err != nil {
 			log.Fatalf("invalid SELF_FENCING: %v", err)
 		}
+	}
+	if meshEnabled {
+		selfFencing = true
 	}
 
 	DATA_DIR := os.Getenv("DATA_DIR")
@@ -84,6 +105,26 @@ func main() {
 	prober := health.NewProber()
 	re := reconciler.NewReconciler(rt, sm, prober)
 
+	var meshSession *managedMesh
+	if meshEnabled {
+		port, err := mesh.ParsePort(os.Getenv("WG_PORT"))
+		if err != nil {
+			log.Fatal(err)
+		}
+		meshSession, err = startManagedMesh(ctx, addr, nodeID, token, os.Getenv("WG_ENDPOINT_IP"), DATA_DIR, port, transport, re, rt)
+		if err != nil {
+			log.Fatalf("initialize managed mesh: %v", err)
+		}
+		defer func() {
+			if err := meshSession.Close(); err != nil {
+				log.Printf("close mesh session: %v", err)
+			}
+		}()
+		wgIP = meshSession.state.NodeIp
+		prober.SetHost(wgIP)
+		go meshSession.watch(ctx, stop)
+	}
+
 	go prober.Start(ctx, 5*time.Second)
 	go re.Start(ctx, 3*time.Second)
 
@@ -97,7 +138,18 @@ func main() {
 		SelfFencing:       selfFencing,
 		RouteCoordination: true,
 	}
-	runUplink(ctx, addr, handshake, re, rt)
+	runUplink(ctx, addr, handshake, re, rt, transport)
+}
+
+func controlCredentials(caFile string) (credentials.TransportCredentials, error) {
+	if caFile == "" {
+		return insecure.NewCredentials(), nil
+	}
+	creds, err := credentials.NewClientTLSFromFile(caFile, "")
+	if err != nil {
+		return nil, fmt.Errorf("load control plane CA %q: %w", caFile, err)
+	}
+	return creds, nil
 }
 
 func loadNodeID(dataDir string) (string, error) {
@@ -123,7 +175,7 @@ func loadNodeID(dataDir string) (string, error) {
 
 // runUplink keeps a StreamSync stream open with the control plane until ctx is cancelled,
 // reconnecting with exponential backoff (3s -> 6s -> ... max 30s).
-func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime) {
+func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime, transport credentials.TransportCredentials) {
 	backoff := reconnectBackoffMin
 	if handshake.SelfFencing {
 		defer func() {
@@ -147,7 +199,7 @@ func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *re
 				continue
 			}
 		}
-		handshaken, err := connectOnce(ctx, addr, handshake, re, rt)
+		handshaken, err := connectOnce(ctx, addr, handshake, re, rt, transport)
 		if ctx.Err() != nil {
 			return
 		}
@@ -172,10 +224,9 @@ func runUplink(ctx context.Context, addr string, handshake *pb.Handshake, re *re
 }
 
 // connectOnce opens one stream, sends the handshake and serves it until it breaks.
-// The traffic already travels inside the WireGuard tunnel, so gRPC does not add TLS.
-func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime) (handshaken bool, err error) {
+func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *reconciler.Reconciler, rt *runtime.DockerRuntime, transport credentials.TransportCredentials) (handshaken bool, err error) {
 	conn, err := grpc.NewClient(addr,
-		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithTransportCredentials(transport),
 		grpc.WithKeepaliveParams(keepalive.ClientParameters{Time: 10 * time.Second, Timeout: 5 * time.Second}))
 	if err != nil {
 		return false, err
