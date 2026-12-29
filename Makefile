@@ -1,7 +1,19 @@
-.PHONY: dev dev-control-plane setup-local proto build-agent-arm64 build-agent-amd64 build-master web-build
+.PHONY: dev dev-control-plane setup-local local-up local-control-plane local-agent local-down proto build-agent-arm64 build-agent-amd64 build-master web-build
 
 setup-local:
 	bash ./scripts/setup-local.sh
+
+local-up:
+	bash ./scripts/local.sh up
+
+local-control-plane:
+	bash ./scripts/local.sh control-plane
+
+local-agent:
+	bash ./scripts/local.sh agent
+
+local-down:
+	bash ./scripts/local.sh down
 
 dev:
 	bash ./scripts/dev.sh

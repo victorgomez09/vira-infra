@@ -1,15 +1,25 @@
 # Control plane y agente en local
 
-Este laboratorio es para Linux y un Docker daemon **dedicado**. El agente gestiona y puede eliminar todos los contenedores Docker con la etiqueta `paas.managed=true`, incluidos los creados por otro agente conectado al mismo daemon. No lo ejecutes contra un daemon compartido o de producción.
+Entorno de un solo nodo lo más parecido posible a producción: TLS y token individual en gRPC, malla WireGuard, DNS interno, Traefik con certificados ACME (emitidos por una CA local, step-ca) y un registry privado.
+
+Es para Linux (incluido WSL2) y un Docker daemon nativo. El agente gestiona y puede eliminar todos los contenedores con la etiqueta `paas.managed=true`, incluidos los creados por otro agente en el mismo daemon. No lo ejecutes contra un daemon de producción.
+
+| Proceso | Dónde corre | Puertos |
+|---|---|---|
+| control-plane | host, usuario normal | 127.0.0.1:8082 (API), 127.0.0.1:50051 (gRPC) |
+| agent | host, root | 51820/udp (WireGuard), DNS en el bridge `vira-br0` |
+| Traefik | Docker, red del host | 80, 443, 1883/tcp, 5353/udp, 127.0.0.1:8099 (API) |
+| step-ca | Docker, red del host | 127.0.0.1:9000 |
+| registry | Docker | 127.0.0.1:5000 |
 
 ## Requisitos
 
-- Go: la versión indicada en `go.mod`.
-- Docker funcionando y accesible por el usuario que ejecutará el agente.
-- `openssl`, `curl` y acceso a `/proc/sys/kernel/random/uuid`.
-- Puertos locales 8080, 8081 y 50051 libres.
+- Go (la versión de `go.mod`), Docker con Compose y buildx, `git`, `openssl` y `curl`.
+- Kernel con WireGuard, `iproute2` e `iptables`.
+- `sudo` para el agente.
+- Los puertos de la tabla libres.
 
-Ejecuta los comandos desde la raíz del repositorio. Este ejemplo desactiva la malla, el DNS interno y el proxy público; usa TLS y un token individual para el agente. No necesitas crear un usuario del dashboard.
+Ejecuta los comandos desde la raíz del repositorio.
 
 ## 1. Preparar configuración local
 
@@ -21,48 +31,71 @@ make setup-local
 
 Se crean `control-plane.env` y `agent.env` con credenciales aleatorias diferentes y permisos `600`, y `.vira-local/` con la identidad persistente del nodo. El token del agente coincide con la entrada de `NODE_TOKENS` del control plane. Los ficheros están excluidos de Git; no compartas sus contenidos ni `.vira-local/tls/identity.json`.
 
+Si ya tenías ficheros `.env` de una versión anterior, compáralos con las plantillas: la malla, el DNS, el proxy y el registry se activan con `MESH_ENABLED`, `INTERNAL_DNS_ENABLED`, `ROUTE_PROXY`/`PROXY_API_URL`/`TRAEFIK_*` y `BUILD_REGISTRY`.
+
 El comando no sobrescribe ninguno de esos ficheros ni el directorio de datos. Conserva los tres entre reinicios para mantener la identidad, SQLite, la clave de secretos y la CA. Para un laboratorio nuevo, mueve los anteriores a otro lugar seguro antes de volver a ejecutar el comando. Las plantillas son `control-plane.env.example` y `agent.env.example`; sus marcadores no son credenciales válidas.
 
 Cada proceso lee únicamente su fichero desde el directorio de trabajo. Si no existe `control-plane.env`, el control plane sigue admitiendo el `.env` anterior; el agente no lo lee. Las variables exportadas en la terminal prevalecen sobre los ficheros, incluso vacías: evita exportar el mismo `JOIN_TOKEN` para ambos procesos.
-Las opciones del cliente Docker, `PRIVATE_REGISTRY` y `SHARED_STORAGE_ROOT` también pueden configurarse en `agent.env`. El valor predeterminado de `SHARED_STORAGE_ROOT` es `/var/lib/paas/shared-storage`, pero **no se crea ni se monta automáticamente**. Las apps o jobs con `volumes` requieren GlusterFS ya montado en esa ruta (o en la ruta absoluta configurada) en cada agente; crear solo el directorio no es suficiente. Para probar sin GlusterFS, omite `volumes`, siempre que la aplicación no necesite sus datos.
+Las opciones del cliente Docker, `PRIVATE_REGISTRY` y `SHARED_STORAGE_ROOT` también pueden configurarse en `agent.env`. `make setup-local` usa un directorio local (`.vira-local/shared-storage`) con `ALLOW_LOCAL_SHARED_STORAGE=true`, así que los `volumes` funcionan en un solo nodo sin GlusterFS. En un clúster real, `SHARED_STORAGE_ROOT` debe ser un montaje GlusterFS y esa opción debe quitarse.
 
-## 2. Iniciar el control plane
+## 2. Iniciar la infraestructura y el control plane
 
 ```bash
-go run ./cmd/control-plane
+make local-up
+make local-control-plane
 ```
 
-Espera al mensaje `REST listening ...` y comprueba:
+`local-up` arranca Traefik, step-ca y el registry con Docker Compose y copia la CA raíz a `.vira-local/step-root-ca.crt`. `local-control-plane` queda en primer plano. Espera al mensaje `REST listening ...` y comprueba:
 
 ```bash
-curl -i http://127.0.0.1:8080/healthz
+curl -i http://127.0.0.1:8082/healthz
 ```
 
 Debe responder `204`. El control plane crea `.vira-local/tls/ca.crt`; el agente confía en esa CA.
 
 ## 3. Iniciar el agente
 
-En otra terminal, desde la raíz y usando un daemon Docker dedicado:
+En otra terminal:
 
 ```bash
-go run ./cmd/agent
+make local-agent
 ```
 
-`WG_IP` es una dirección de laboratorio sin malla; no configura WireGuard. El agente prepara secretos en `/dev/shm/paas`. No ejecutes simultáneamente otro agente que comparta ese directorio o daemon Docker.
+El script compila el agente como tu usuario y lo ejecuta con `sudo` (WireGuard, iptables y el puerto DNS requieren root). Para usar otro comando, define `SUDO`, por ejemplo `SUDO='sudo -A' make local-agent`. La primera vez descarga nixpacks en `.vira-local/bin`. Si `WG_ENDPOINT_IP` está vacío en `agent.env`, usa la IP de la interfaz por defecto (en WSL2 cambia al reiniciar). No uses `go run ./cmd/agent`: la malla rechaza un endpoint vacío o loopback. Los ficheros que crea el agente en `.vira-local/` pertenecen a root.
 
 En otra terminal, comprueba el registro y los heartbeats:
 
 ```bash
 API_TOKEN=$(grep '^API_TOKEN=' control-plane.env | cut -d= -f2-)
 curl -sS -H "Authorization: Bearer $API_TOKEN" \
-  http://127.0.0.1:8080/api/v1/nodes
+  http://127.0.0.1:8082/api/v1/nodes
 ```
 
-El nodo debe aparecer como `online`. Si no aparece, revisa los logs, que la CA exista y que la identidad en `.vira-local/agent/node_id` coincida con la clave en `NODE_TOKENS`.
+El nodo debe aparecer como `online` con `wg_ip` `10.245.0.1`. Si no aparece, revisa los logs, que la CA exista y que la identidad en `.vira-local/agent/node_id` coincida con la clave en `NODE_TOKENS`.
+
+### Publicar una aplicación con HTTPS
+
+```bash
+curl -sS -X POST http://127.0.0.1:8082/api/v1/apps \
+  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"slug":"web","image":"nginx:alpine","internal_port":80,"health_path":"/","domain":"web.127.0.0.1.sslip.io","cpu_millicores":100,"memory_bytes":67108864,"target_arch":"amd64"}'
+```
+
+Tras unos segundos:
+
+```bash
+curl --cacert .vira-local/step-root-ca.crt https://web.127.0.0.1.sslip.io
+```
+
+- Usa dominios `<nombre>.127.0.0.1.sslip.io`: resuelven a `127.0.0.1` (requiere DNS externo) y step-ca puede validarlos. Los `*.localhost` no sirven.
+- Solo hay rutas HTTPS; `http://` devuelve 404.
+- Para el navegador, importa `.vira-local/step-root-ca.crt` como CA raíz. Desde Windows con WSL2: `certutil -user -addstore Root step-root-ca.crt`. Elimínala cuando no la necesites.
+- Entre contenedores, usa el DNS interno: `http://web.internal` (nombre interno de la app y su puerto interno).
+- Los únicos puertos públicos TCP/UDP disponibles son 1883/tcp y 5353/udp; para añadir otros, declara su entrypoint en [`deploy/local/compose.yaml`](../deploy/local/compose.yaml).
 
 ## 4. Probar la API
 
-Importa la carpeta [`bruno`](../bruno) en Bruno, selecciona el entorno `Local` y configura sus variables, sin guardar credenciales reales en el repositorio. Ejecuta las peticiones individualmente: algunas crean, modifican o eliminan recursos; sustituir placements puede detener los existentes. La sección de dashboard usa otra dirección, cookies de sesión y cabecera `Origin`. El registro inicial solo funciona una vez, y las contraseñas deben tener al menos 12 caracteres. La prueba SSH requiere configurar una identidad y `known_hosts`; el despliegue desde fuente requiere un builder y un registry configurados. El endpoint de Traefik solo existe cuando ese proxy está configurado y usa su propio token.
+Importa la carpeta [`bruno`](../bruno) en Bruno, selecciona el entorno `Local` y configura sus variables, sin guardar credenciales reales en el repositorio. Ejecuta las peticiones individualmente: algunas crean, modifican o eliminan recursos; sustituir placements puede detener los existentes. El control plane ya no sirve el dashboard, por lo que las peticiones de `bruno/dashboard` no funcionan. El despliegue desde fuente usa el registry local y nixpacks. El endpoint de Traefik usa su propio token (`TRAEFIK_PROVIDER_TOKEN` en `control-plane.env`).
 
 ### Actualizar una aplicación
 
@@ -79,7 +112,7 @@ La actualización crea inmediatamente una nueva revisión y puede iniciar un rol
 Crea un Job y copia el `run_id` de la respuesta:
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8080/api/v1/job-runs \
+curl -sS -X POST http://127.0.0.1:8082/api/v1/job-runs \
   -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"image":"alpine:3","command":["sh","-c","echo terminado"],"cpu_millicores":100,"memory_bytes":67108864}'
 ```
@@ -91,7 +124,7 @@ Un Job puede incluir `env_vars`, `target_arch`, `volumes` y sus propios secretos
 ### CronJobs
 
 ```bash
-curl -sS -X POST http://127.0.0.1:8080/api/v1/cron-jobs \
+curl -sS -X POST http://127.0.0.1:8082/api/v1/cron-jobs \
   -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
   -d '{"schedule":"* * * * *","image":"alpine:3","command":["echo","cron"],"cpu_millicores":100,"memory_bytes":67108864}'
 ```
@@ -112,4 +145,4 @@ El agente conserva el resultado del contenedor hasta que el control plane lo con
 
 ## 5. Detener y limpiar
 
-Detén primero el agente con Ctrl+C y espera a que termine su self-fencing; después detén el control plane con Ctrl+C. El laboratorio conserva datos y credenciales en `.vira-local/`, `agent.env` y `control-plane.env`; elimínalos manualmente solo cuando ya no los necesites. No borres datos de Docker o `/dev/shm/paas` compartidos.
+Detén primero el agente con Ctrl+C y espera a que termine su self-fencing; después detén el control plane con Ctrl+C y ejecuta `make local-down`. Los volúmenes de Compose conservan la CA, los certificados y las imágenes del registry. La interfaz `vira-wg0` y las reglas iptables comentadas como `vira-infra-mesh` permanecen hasta reiniciar (la interfaz puede borrarse con `sudo ip link del vira-wg0`). El laboratorio conserva datos y credenciales en `.vira-local/`, `agent.env` y `control-plane.env`; elimínalos manualmente solo cuando ya no los necesites. No borres datos de Docker o `/dev/shm/paas` compartidos.

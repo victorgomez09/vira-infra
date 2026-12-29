@@ -12,7 +12,7 @@ import (
 	"github.com/victorgomez09/vira-infra/internal/controlplane/validation"
 )
 
-var ErrCronNotFound = errors.New("cron job not found")
+var ErrCronNotFound = models.ErrCronNotFound
 
 func (s *JobStore) CreateCron(ctx context.Context, job models.CronJob, secrets []models.EncryptedSecret) error {
 	if !validation.Identifier.MatchString(job.ID) || job.Schedule == "" || job.NextAt.IsZero() || job.CreatedAt.IsZero() {

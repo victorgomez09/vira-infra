@@ -1,75 +1,71 @@
+// Package controlplane wires the control plane layers together. Dependencies point
+// inwards: handlers and proxy -> services -> models. The repository package
+// implements the storage interfaces that services declare.
 package controlplane
 
 import (
 	"context"
 	"database/sql"
-	"sync"
 
-	"github.com/victorgomez09/vira-infra/internal/controlplane/models"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/events"
 	"github.com/victorgomez09/vira-infra/internal/controlplane/repository"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/services"
 )
 
+type SecretService = services.SecretService
+
+func NewSecretService(key, tokensJSON, apiToken, joinToken string) (SecretService, error) {
+	return services.NewSecretService(key, tokensJSON, apiToken, joinToken)
+}
+
+// Store is the SQLite database shared by the server and its background workers.
 type Store struct {
-	db          *sql.DB
-	reconcileCh chan struct{}
-	watchMu     sync.Mutex
-	watchers    map[chan struct{}]struct{}
+	db     *sql.DB
+	events *events.Hub
 	*repository.NodeStore
 	*repository.AppStore
 	*repository.PlacementStore
 	*repository.JobStore
 }
 
-var errNodeNotFound = models.ErrNodeNotFound
-
 func Open(ctx context.Context, path string) (*Store, error) {
 	db, err := repository.Open(ctx, path)
 	if err != nil {
 		return nil, err
 	}
-	store := &Store{db: db, reconcileCh: make(chan struct{}, 1), watchers: make(map[chan struct{}]struct{})}
-	store.NodeStore = repository.NewNodeStore(db, store.notifyScheduler)
-	store.AppStore = repository.NewAppStore(db, store.notifyChange)
-	store.PlacementStore = repository.NewPlacementStore(db, store.notifyChange)
-	store.JobStore = repository.NewJobStore(db, store.notifyScheduler)
-	return store, nil
+	hub := events.NewHub()
+	return &Store{
+		db:             db,
+		events:         hub,
+		NodeStore:      repository.NewNodeStore(db, hub.NotifyScheduler),
+		AppStore:       repository.NewAppStore(db, hub.NotifyChange),
+		PlacementStore: repository.NewPlacementStore(db, hub.NotifyChange),
+		JobStore:       repository.NewJobStore(db, hub.NotifyScheduler),
+	}, nil
 }
 
-func (s *Store) notifyChange() {
-	s.notifyScheduler()
-	s.notifyAgents()
+func (s *Store) CheckSecrets(ctx context.Context, secrets SecretService) error {
+	return repository.CheckSecrets(ctx, s.db, secrets.Decrypt)
 }
 
-func (s *Store) notifyAgents() {
-	s.watchMu.Lock()
-	defer s.watchMu.Unlock()
-	for ch := range s.watchers {
-		select {
-		case ch <- struct{}{}:
-		default:
-		}
-	}
+// CreateDashboardUser creates a user for local administration or an authorized administrator.
+func (s *Store) CreateDashboardUser(ctx context.Context, username, role string, password []byte) error {
+	return s.auth().CreateUser(ctx, username, role, password, false)
 }
 
-func (s *Store) watchChanges() (<-chan struct{}, func()) {
-	ch := make(chan struct{}, 1)
-	s.watchMu.Lock()
-	s.watchers[ch] = struct{}{}
-	s.watchMu.Unlock()
-	return ch, func() {
-		s.watchMu.Lock()
-		delete(s.watchers, ch)
-		s.watchMu.Unlock()
-	}
-}
-
-func (s *Store) notifyScheduler() {
-	select {
-	case s.reconcileCh <- struct{}{}:
-	default:
-	}
+// ResetRouteApprovals forgets which backends the proxy had applied.
+func (s *Store) ResetRouteApprovals(ctx context.Context) error {
+	return s.routes().Reset(ctx)
 }
 
 func (s *Store) Close() error {
 	return s.db.Close()
+}
+
+func (s *Store) auth() services.Auth {
+	return services.NewAuth(repository.NewDashboardStore(s.db))
+}
+
+func (s *Store) routes() services.Routes {
+	return services.NewRoutes(repository.NewRouteStore(s.db), s.events)
 }

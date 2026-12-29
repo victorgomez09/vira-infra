@@ -239,7 +239,17 @@ curl -X POST http://127.0.0.1:8080/api/v1/apps \
 
 Configura `APP_SECRETS_KEY` con 32 bytes en base64 (por ejemplo, generados con `openssl rand -base64 32`), mantenla fuera de SQLite y conserva una copia segura. Para asignar una app con secretos, provisiona cada nodo en `NODE_TOKENS` como un objeto JSON `{"node_id":"token-único-del-nodo"}`. Usa tokens aleatorios de al menos 32 caracteres (por ejemplo, `openssl rand -hex 32`) y configura el `JOIN_TOKEN` de cada agente con su token individual; el `JOIN_TOKEN` compartido del control plane ya no autentica esos nodos. Puedes obtener el ID registrando primero el nodo sin secretos o provisionar `<DATA_DIR>/node_id` explícitamente antes de arrancarlo. Los secretos se transmiten al agente por gRPC, que debe protegerse con TLS o una red WireGuard privada, y se montan como archivos de solo lectura.
 
-En `internal/controlplane`, `server.go` conecta Gin y gRPC con los servicios de nodos, placements, apps y secretos en `services/`. Los repositorios SQLite están en `repository/`, los modelos y errores compartidos en `models/`, la configuración en `config/` y las migraciones en `migrations/`. El planificador y la coordinación de rutas permanecen en el paquete raíz porque comparten transacciones SQLite.
+`internal/controlplane` sigue una arquitectura limpia por capas:
+
+- `models/`: entidades y errores de dominio.
+- `services/`: reglas de negocio (incluidos el planificador y las rutas) y las interfaces de repositorio que necesitan, con sus límites transaccionales.
+- `repository/`: implementaciones SQLite de esas interfaces; aquí va el SQL.
+- `handlers/rest` y `handlers/rpc`: adaptadores Gin y gRPC.
+- `proxy/`: adaptador de Caddy y Traefik.
+- `events/`: señales internas entre componentes.
+- El paquete raíz (`store.go`, `server.go`, `workers.go`) solo ensambla las piezas.
+
+Los handlers y el proxy dependen de los servicios, y los servicios de los modelos; los servicios no importan `repository` ni los adaptadores. La configuración está en `config/` y las migraciones en `migrations/`.
 
 Para verificar la reconciliación local y el control plane, ejecuta `go test ./internal/agent/health ./internal/agent/reconciler ./internal/controlplane`. Las pruebas ejercitan la recuperación tras la caída de un contenedor, el reemplazo solo cuando la nueva versión está sana, y la publicación de estados observados por gRPC y REST con SQLite real. La prueba del reconciliador simula Docker; no hace falta levantar un daemon para este comando.
 

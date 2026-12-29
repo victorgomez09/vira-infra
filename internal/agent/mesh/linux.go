@@ -172,6 +172,8 @@ func protectTraffic(ctx context.Context, state validatedState) error {
 	}{
 		{"filter", "INPUT", []string{"-d", state.nodeIP.String() + "/32", "!", "-i", Interface, "-j", "DROP"}},
 		{"filter", "INPUT", []string{"-d", state.nodeIP.String() + "/32", "-i", "lo", "-j", "ACCEPT"}},
+		// Replies from local containers to host connections (health checks, proxy) to published ports.
+		{"filter", "INPUT", []string{"-d", state.nodeIP.String() + "/32", "-i", Bridge, "-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT"}},
 		{"filter", "OUTPUT", []string{"-d", state.nodePool.String(), "-m", "iprange", "!", "--dst-range", nodeRange, "!", "-o", Interface, "-j", "DROP"}},
 		{"filter", "OUTPUT", []string{"-d", state.containerPool.String(), "-m", "iprange", "!", "--dst-range", localRange, "!", "-o", Interface, "-j", "DROP"}},
 		{"filter", "FORWARD", []string{"-d", state.nodePool.String(), "!", "-o", Interface, "-j", "DROP"}},

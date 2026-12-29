@@ -14,11 +14,9 @@ import (
 )
 
 var (
-	ErrJobNotFound   = errors.New("job run not found")
-	ErrJobTransition = errors.New("job run state does not permit this operation")
+	ErrJobNotFound   = models.ErrJobNotFound
+	ErrJobTransition = models.ErrJobTransition
 )
-
-const JobNodeLostAfter = time.Minute
 
 type JobStore struct {
 	db     *sql.DB

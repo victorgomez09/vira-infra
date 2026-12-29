@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/victorgomez09/vira-infra/internal/controlplane/models"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/services"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/protobuf/encoding/protojson"
 )
@@ -35,7 +36,7 @@ func (s *NodeStore) Handshake(ctx context.Context, h *pb.Handshake, now time.Tim
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return err
 	}
-	lost := err == nil && now.Sub(time.UnixMilli(previous)) > JobNodeLostAfter
+	lost := err == nil && now.Sub(time.UnixMilli(previous)) > services.JobNodeLostAfter
 	_, err = tx.ExecContext(ctx, `
 		INSERT INTO nodes (node_id, hostname, wg_ip, arch, last_heartbeat, self_fencing, route_coordination, tcp_health, l4_services, jobs, image_pull)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)

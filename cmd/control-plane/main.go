@@ -159,15 +159,6 @@ func run(ctx context.Context) (err error) {
 		return fmt.Errorf("listen for REST: %w", err)
 	}
 	defer rest.Close()
-	dashboard, err := net.Listen("tcp", cfg.DashboardAddr)
-	if err != nil {
-		return fmt.Errorf("listen for dashboard: %w", err)
-	}
-	defer dashboard.Close()
-	dashboardAddr, ok := dashboard.Addr().(*net.TCPAddr)
-	if !ok || !dashboardAddr.IP.IsLoopback() {
-		return errors.New("DASHBOARD_ADDR must listen on a loopback address")
-	}
 	tunnel, err := net.Listen("tcp", cfg.GRPCAddr)
 	if err != nil {
 		return fmt.Errorf("listen for gRPC: %w", err)
@@ -178,20 +169,15 @@ func run(ctx context.Context) (err error) {
 		Handler: server.Router(), ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
 	}
-	dashboardServer := &http.Server{
-		Handler: server.DashboardRouter(store), ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second,
-	}
 	grpcOptions = append(grpcOptions, grpc.WaitForHandlers(true), grpc.KeepaliveEnforcementPolicy(
 		keepalive.EnforcementPolicy{MinTime: 10 * time.Second},
 	))
 	grpcServer := grpc.NewServer(grpcOptions...)
 	pb.RegisterClusterControlServer(grpcServer, server)
-	errs := make(chan error, 3)
+	errs := make(chan error, 2)
 	go func() { errs <- httpServer.Serve(rest) }()
 	go func() { errs <- grpcServer.Serve(tunnel) }()
-	go func() { errs <- dashboardServer.Serve(dashboard) }()
-	log.Printf("REST listening on %s; gRPC listening on %s; dashboard listening on %s", rest.Addr(), tunnel.Addr(), dashboard.Addr())
+	log.Printf("REST listening on %s; gRPC listening on %s", rest.Addr(), tunnel.Addr())
 
 	select {
 	case err = <-errs:
@@ -200,9 +186,8 @@ func run(ctx context.Context) (err error) {
 	grpcServer.Stop()
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	shutdownErr := errors.Join(httpServer.Shutdown(shutdown), dashboardServer.Shutdown(shutdown))
-	if shutdownErr != nil {
-		return errors.Join(err, shutdownErr, httpServer.Close(), dashboardServer.Close())
+	if shutdownErr := httpServer.Shutdown(shutdown); shutdownErr != nil {
+		return errors.Join(err, shutdownErr, httpServer.Close())
 	}
 	return err
 }
