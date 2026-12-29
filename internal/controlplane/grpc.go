@@ -35,6 +35,8 @@ func (s *Server) StreamSync(stream pb.ClusterControl_StreamSyncServer) error {
 			return status.Error(codes.FailedPrecondition, "node has not registered its assigned mesh IP")
 		}
 	}
+	changes, stopWatching := s.store.watchChanges()
+	defer stopWatching()
 	update, err := s.state.connect(ctx, h, private)
 	if err != nil {
 		return syncError(h.NodeId, err)
@@ -43,31 +45,62 @@ func (s *Server) StreamSync(stream pb.ClusterControl_StreamSyncServer) error {
 		return err
 	}
 	revision := update.Revision
-	for {
-		msg, err := stream.Recv()
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		heartbeat := msg.GetHeartbeat()
-		if heartbeat == nil {
-			return status.Error(codes.InvalidArgument, "expected a heartbeat")
-		}
-		update, err := s.state.syncHeartbeat(ctx, h.NodeId, heartbeat, revision, private)
-		if err != nil {
-			return syncError(h.NodeId, err)
-		}
-		if update == nil {
-			if h.SelfFencing {
-				if err := stream.Send(&pb.ControlToAgent{Payload: &pb.ControlToAgent_HeartbeatAck{
-					HeartbeatAck: &pb.HeartbeatAck{},
-				}}); err != nil {
-					return err
-				}
+	type received struct {
+		message *pb.AgentToControl
+		err     error
+	}
+	incoming := make(chan received, 1)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			select {
+			case incoming <- received{message: msg, err: err}:
+			case <-ctx.Done():
+				return
 			}
-			continue
+			if err != nil {
+				return
+			}
+		}
+	}()
+	for {
+		var update *pb.DesiredStateUpdate
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-changes:
+			update, err = s.state.placements.Desired(ctx, h.NodeId, &revision, private)
+			if err != nil {
+				return syncError(h.NodeId, err)
+			}
+			if update == nil {
+				continue
+			}
+		case result := <-incoming:
+			if errors.Is(result.err, io.EOF) {
+				return nil
+			}
+			if result.err != nil {
+				return result.err
+			}
+			heartbeat := result.message.GetHeartbeat()
+			if heartbeat == nil {
+				return status.Error(codes.InvalidArgument, "expected a heartbeat")
+			}
+			update, err = s.state.syncHeartbeat(ctx, h.NodeId, heartbeat, revision, private)
+			if err != nil {
+				return syncError(h.NodeId, err)
+			}
+			if update == nil {
+				if h.SelfFencing {
+					if err := stream.Send(&pb.ControlToAgent{Payload: &pb.ControlToAgent_HeartbeatAck{
+						HeartbeatAck: &pb.HeartbeatAck{},
+					}}); err != nil {
+						return err
+					}
+				}
+				continue
+			}
 		}
 		if err := sendDesired(stream, update); err != nil {
 			return err

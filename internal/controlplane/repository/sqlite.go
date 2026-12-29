@@ -18,7 +18,7 @@ func Open(ctx context.Context, path string) (*sql.DB, error) {
 	}
 	dsn := url.URL{Scheme: "file", Path: path}
 	dsn.RawQuery = url.Values{"_pragma": {
-		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(NORMAL)", "foreign_keys(ON)",
+		"busy_timeout(5000)", "journal_mode(WAL)", "synchronous(FULL)", "foreign_keys(ON)",
 	}}.Encode()
 	db, err := sql.Open("sqlite", dsn.String())
 	if err != nil {

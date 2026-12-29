@@ -100,8 +100,15 @@ func (p *ProxyController) reconcile(ctx context.Context, now time.Time) error {
 		if err := p.verifyTraefik(ctx, routes); err != nil {
 			return err
 		}
-	} else if err := p.applyCaddy(ctx, routes); err != nil {
-		return err
+	} else {
+		for _, route := range routes {
+			if route.publicPort != 0 {
+				return errors.New("public TCP/UDP requires Traefik")
+			}
+		}
+		if err := p.applyCaddy(ctx, routes); err != nil {
+			return err
+		}
 	}
 	return p.store.approveRoutes(ctx, routes, time.Now())
 }
@@ -126,30 +133,66 @@ func (p *ProxyController) TraefikHandler(w http.ResponseWriter, r *http.Request)
 }
 
 func (p *ProxyController) traefikConfig(routes []applicationRoute) ([]byte, error) {
-	routers, services := map[string]any{}, map[string]any{}
+	type section struct {
+		routers, services map[string]any
+	}
+	sections := map[string]*section{}
 	for _, route := range routes {
 		if route.deleting {
 			continue
 		}
 		name := "vira-" + route.id
+		kind := "http"
+		if route.publicPort != 0 {
+			kind = route.protocol
+			if kind != "tcp" && kind != "udp" {
+				return nil, fmt.Errorf("invalid public transport %q", kind)
+			}
+		}
+		if sections[kind] == nil {
+			sections[kind] = &section{routers: map[string]any{}, services: map[string]any{}}
+		}
 		servers := make([]map[string]string, 0, len(route.backends))
 		for _, backend := range route.backends {
-			servers = append(servers, map[string]string{"url": "http://" + backend.address})
+			if kind == "http" {
+				servers = append(servers, map[string]string{"url": "http://" + backend.address})
+			} else {
+				servers = append(servers, map[string]string{"address": backend.address})
+			}
 		}
-		routers[name] = map[string]any{
-			"rule": "Host(`" + route.domain + "`)", "service": name,
-			"entryPoints": []string{p.config.EntryPoint}, "tls": map[string]string{"certResolver": p.config.CertificateResolver},
+		if kind == "http" {
+			sections[kind].routers[name] = map[string]any{
+				"rule": "Host(`" + route.domain + "`)", "service": name,
+				"entryPoints": []string{p.config.EntryPoint}, "tls": map[string]string{"certResolver": p.config.CertificateResolver},
+			}
+		} else {
+			router := map[string]any{"service": name, "entryPoints": []string{l4EntryPoint(route)}}
+			if kind == "tcp" {
+				router["rule"] = "HostSNI(`*`)"
+			}
+			sections[kind].routers[name] = router
 		}
-		services[name] = map[string]any{"loadBalancer": map[string]any{"servers": servers}}
+		sections[kind].services[name] = map[string]any{"loadBalancer": map[string]any{"servers": servers}}
 	}
-	if len(routers) == 0 {
-		return []byte("{}"), nil
+	result := map[string]any{}
+	for kind, cfg := range sections {
+		result[kind] = map[string]any{"routers": cfg.routers, "services": cfg.services}
 	}
-	return json.Marshal(map[string]any{"http": map[string]any{"routers": routers, "services": services}})
+	return json.Marshal(result)
+}
+
+func l4EntryPoint(route applicationRoute) string {
+	return fmt.Sprintf("vira-%s-%d", route.protocol, route.publicPort)
 }
 
 func (p *ProxyController) verifyTraefik(ctx context.Context, routes []applicationRoute) error {
 	for _, route := range routes {
+		if route.publicPort != 0 {
+			if err := p.verifyTraefikL4(ctx, route); err != nil {
+				return err
+			}
+			continue
+		}
 		if route.deleting {
 			name := "vira-" + route.id + "@http"
 			_, err := p.request(ctx, http.MethodGet, "/api/http/routers/"+url.PathEscape(name), nil, "", nil)
@@ -209,6 +252,79 @@ func (p *ProxyController) verifyTraefik(ctx context.Context, routes []applicatio
 		if service.Status != "enabled" || !reflect.DeepEqual(actual, expected) {
 			return fmt.Errorf("Traefik has not applied backends for %s", name)
 		}
+	}
+	return nil
+}
+
+func (p *ProxyController) verifyTraefikL4(ctx context.Context, route applicationRoute) error {
+	if route.protocol != "tcp" && route.protocol != "udp" {
+		return fmt.Errorf("invalid public transport %q", route.protocol)
+	}
+	name := "vira-" + route.id + "@http"
+	base := "/api/" + route.protocol
+	routerPath := base + "/routers/" + url.PathEscape(name)
+	if route.deleting {
+		_, err := p.request(ctx, http.MethodGet, routerPath, nil, "", nil)
+		var statusErr *proxyStatusError
+		if errors.As(err, &statusErr) && statusErr.status == http.StatusNotFound {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return fmt.Errorf("Traefik still has router %s", name)
+	}
+	entry := l4EntryPoint(route)
+	var point struct {
+		Address string `json:"address"`
+	}
+	if _, err := p.request(ctx, http.MethodGet, "/api/entrypoints/"+url.PathEscape(entry), nil, "", &point); err != nil {
+		return err
+	}
+	address, udp := strings.CutSuffix(point.Address, "/udp")
+	if !udp {
+		address = strings.TrimSuffix(address, "/tcp")
+	}
+	_, port, err := net.SplitHostPort(address)
+	if err != nil || port != fmt.Sprint(route.publicPort) || udp != (route.protocol == "udp") {
+		return fmt.Errorf("Traefik entry point %s has unexpected address %q", entry, point.Address)
+	}
+	var router struct {
+		Status      string   `json:"status"`
+		Rule        string   `json:"rule"`
+		Service     string   `json:"service"`
+		EntryPoints []string `json:"entryPoints"`
+	}
+	if _, err := p.request(ctx, http.MethodGet, routerPath, nil, "", &router); err != nil {
+		return err
+	}
+	if router.Status != "enabled" || len(router.EntryPoints) != 1 || router.EntryPoints[0] != entry ||
+		(router.Service != name && router.Service != "vira-"+route.id) ||
+		(route.protocol == "tcp" && router.Rule != "HostSNI(`*`)") {
+		return fmt.Errorf("Traefik has not applied router %s", name)
+	}
+	var service struct {
+		Status       string `json:"status"`
+		LoadBalancer struct {
+			Servers []struct {
+				Address string `json:"address"`
+			} `json:"servers"`
+		} `json:"loadBalancer"`
+	}
+	if _, err := p.request(ctx, http.MethodGet, base+"/services/"+url.PathEscape(name), nil, "", &service); err != nil {
+		return err
+	}
+	actual, expected := []string{}, []string{}
+	for _, server := range service.LoadBalancer.Servers {
+		actual = append(actual, server.Address)
+	}
+	for _, backend := range route.backends {
+		expected = append(expected, backend.address)
+	}
+	sort.Strings(actual)
+	sort.Strings(expected)
+	if service.Status != "enabled" || !reflect.DeepEqual(actual, expected) {
+		return fmt.Errorf("Traefik has not applied backends for %s", name)
 	}
 	return nil
 }

@@ -20,6 +20,7 @@ type fakeRuntime struct {
 	removeErr  error
 	statsErr   error
 	runCalls   int
+	pullCalls  int
 	removed    []string
 	nextPort   uint32
 	cpu        float64
@@ -31,6 +32,10 @@ func (f *fakeRuntime) ListManaged(context.Context) ([]runtime.ManagedContainer, 
 }
 
 func (f *fakeRuntime) EnsureImage(context.Context, string) error { return nil }
+func (f *fakeRuntime) PullImage(context.Context, string) error {
+	f.pullCalls++
+	return nil
+}
 
 func (f *fakeRuntime) RunContainer(_ context.Context, p *pb.Placement, _ []secrets.VolumeBinding) (string, uint32, error) {
 	f.runCalls++
@@ -146,6 +151,24 @@ func container(id, placementID string, version uint32, state string, port uint32
 
 func (e *env) reconcile() { e.r.ReconcileOnce(context.Background()) }
 
+func TestUDPReconciliationUsesContainerHealthPort(t *testing.T) {
+	e := newEnv(t)
+	p := placement("udp", 1)
+	p.Spec.TransportProtocol = "udp"
+	p.Spec.HealthPort = 8080
+	p.Spec.HealthProtocol = "tcp"
+	p.Spec.HealthPath = ""
+	c := container("c1", "udp", 1, "running", 40001)
+	c.ContainerIP = "10.246.0.2"
+	e.rt.containers = []runtime.ManagedContainer{c}
+	e.desire(p)
+	e.reconcile()
+	target, ok := e.prober.registered["udp"]
+	if !ok || target.HostPort != 40001 || target.ProbeHost != c.ContainerIP || target.ProbePort != 8080 {
+		t.Fatalf("incorrect health target: %+v", target)
+	}
+}
+
 func TestSetDesiredStateIsKeyedByPlacementAndDropsRemoved(t *testing.T) {
 	e := newEnv(t)
 	e.desire(placement("p1", 1), placement("p2", 1))
@@ -158,6 +181,20 @@ func TestSetDesiredStateIsKeyedByPlacementAndDropsRemoved(t *testing.T) {
 	}
 	if e.r.desiredState["p2"].Spec.ConfigVersion != 2 {
 		t.Fatal("p2 should have been updated")
+	}
+}
+
+func TestReconcileStartsOnlyMissingReplicaOfSameApp(t *testing.T) {
+	e := newEnv(t)
+	first, second := placement("p1", 1), placement("p2", 1)
+	first.AppId, second.AppId = "app", "app"
+	e.rt.containers = []runtime.ManagedContainer{container("existing", "p1", 1, "running", 40001)}
+	e.desire(first, second)
+	e.reconcile()
+	e.reconcile()
+	if e.rt.runCalls != 1 || len(e.rt.containers) != 2 || !e.rt.has("existing") || len(e.rt.removed) != 0 {
+		t.Fatalf("expected to start only the missing replica: runs=%d containers=%+v removed=%v",
+			e.rt.runCalls, e.rt.containers, e.rt.removed)
 	}
 }
 
@@ -480,12 +517,13 @@ func TestObservedCPUIndicatesWhetherSampleIsValid(t *testing.T) {
 	e.rt.memBytes = 32 * 1024 * 1024
 	e.rt.statsErr = errors.New("CPU usage requires a previous sample")
 	observed := e.r.BuildObservedPlacements(t.Context())
-	if len(observed) != 1 || observed[0].Status.CpuSampleValid || observed[0].Status.MemoryMb != 32 {
+	if len(observed) != 1 || observed[0].Status.CpuSampleValid || observed[0].Status.MemorySampleValid || observed[0].Status.MemoryMb != 32 {
 		t.Fatal("an unavailable sample must not be reported as valid zero CPU")
 	}
 	e.rt.statsErr = nil
 	observed = e.r.BuildObservedPlacements(t.Context())
-	if len(observed) != 1 || !observed[0].Status.CpuSampleValid || observed[0].Status.CpuPercent != 0 {
+	if len(observed) != 1 || !observed[0].Status.CpuSampleValid || observed[0].Status.CpuPercent != 0 ||
+		!observed[0].Status.MemorySampleValid || observed[0].Status.MemoryBytes != 32*1024*1024 {
 		t.Fatal("a valid idle CPU sample must be distinguishable from an unavailable sample")
 	}
 }

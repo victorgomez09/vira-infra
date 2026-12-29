@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
+	"uuid"
 
 	"github.com/victorgomez09/vira-infra/internal/controlplane/models"
 	"modernc.org/sqlite"
@@ -13,11 +15,12 @@ import (
 )
 
 type AppStore struct {
-	db *sql.DB
+	db     *sql.DB
+	notify func()
 }
 
-func NewAppStore(db *sql.DB) *AppStore {
-	return &AppStore{db: db}
+func NewAppStore(db *sql.DB, notify func()) *AppStore {
+	return &AppStore{db: db, notify: notify}
 }
 
 func (s *AppStore) Apps(ctx context.Context, id string) ([]models.App, error) {
@@ -32,11 +35,14 @@ func ReadApps(ctx context.Context, db Reader, id string) ([]models.App, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT a.app_id, a.config, a.config_version,
 			(SELECT json_group_array(json_object('placement_id', p.placement_id, 'node_id', p.node_id) ORDER BY p.placement_id)
-				FROM placements p WHERE p.managed_app_id=a.app_id),
+				FROM (SELECT placement_id,node_id FROM placements WHERE managed_app_id=a.app_id
+					UNION ALL SELECT placement_id,node_id FROM pending_app_replicas WHERE app_id=a.app_id) p),
 			(SELECT json_group_array(json_object('filename', s.filename, 'mount_path', s.mount_path) ORDER BY s.filename)
 				FROM app_secrets s WHERE s.app_id=a.app_id),
 			(SELECT json_object('min_replicas', s.min_replicas, 'max_replicas', s.max_replicas,
-				'target_cpu_percent', s.target_cpu_percent, 'desired_replicas', s.desired_replicas)
+				'target_cpu_percent', s.target_cpu_percent, 'target_memory_percent', s.target_memory_percent,
+				'enabled', json(CASE WHEN s.hpa_enabled=1 THEN 'true' ELSE 'false' END),
+				'fixed_replicas', s.fixed_replicas, 'desired_replicas', s.desired_replicas)
 				FROM app_scheduling s WHERE s.app_id=a.app_id),
 			EXISTS (SELECT 1 FROM route_deletions d WHERE d.app_id=a.app_id)
 		FROM apps a WHERE ?='' OR a.app_id=? ORDER BY a.slug`, id, id)
@@ -61,10 +67,14 @@ func ReadApps(ctx context.Context, db Reader, id string) ([]models.App, error) {
 			return nil, fmt.Errorf("decode app %q secret metadata: %w", app.ID, err)
 		}
 		if scaling != nil {
-			app.Autoscaling = &models.Autoscaling{}
-			if err := json.Unmarshal(scaling, app.Autoscaling); err != nil {
+			var settings struct {
+				models.Autoscaling
+				FixedReplicas int `json:"fixed_replicas"`
+			}
+			if err := json.Unmarshal(scaling, &settings); err != nil {
 				return nil, fmt.Errorf("decode app %q autoscaling: %w", app.ID, err)
 			}
+			app.Autoscaling, app.ReplicaCount = &settings.Autoscaling, settings.FixedReplicas
 		}
 		apps = append(apps, app)
 	}
@@ -83,13 +93,40 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 	}
 	defer tx.Rollback()
 
-	if app.Domain != "" {
+	if app.InternalName != "" {
 		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE app_id<>? AND json_extract(config, '$.domain')=?)`, app.ID, app.Domain).Scan(&exists); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE app_id<>? AND json_extract(config, '$.internal_name')=?)`, app.ID, app.InternalName).Scan(&exists); err != nil {
 			return models.App{}, err
 		}
 		if exists {
-			return models.App{}, models.ErrDomainTaken
+			return models.App{}, models.ErrInternalNameTaken
+		}
+	}
+
+	if app.PublicPort != 0 {
+		protocol := app.TransportProtocol
+		if protocol == "" {
+			protocol = "tcp"
+		}
+		var exists bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE app_id<>?
+			AND json_extract(config,'$.public_port')=?
+			AND COALESCE(NULLIF(json_extract(config,'$.transport_protocol'),''),'tcp')=?)`, app.ID, app.PublicPort, protocol).Scan(&exists); err != nil {
+			return models.App{}, err
+		}
+		if exists {
+			return models.App{}, models.ErrPublicPortTaken
+		}
+	}
+	if app.Routed() {
+		var exists bool
+		if app.Domain != "" {
+			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE app_id<>? AND json_extract(config, '$.domain')=?)`, app.ID, app.Domain).Scan(&exists); err != nil {
+				return models.App{}, err
+			}
+			if exists {
+				return models.App{}, models.ErrDomainTaken
+			}
 		}
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM placements p JOIN nodes n ON n.node_id=p.node_id
 			WHERE p.managed_app_id=? AND (n.route_coordination=0 OR n.self_fencing=0))`, app.ID).Scan(&exists); err != nil {
@@ -98,14 +135,15 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		if exists {
 			return models.App{}, models.ErrRouteNode
 		}
-		for _, replica := range app.Replicas {
-			var supported bool
-			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE node_id=? AND route_coordination=1 AND self_fencing=1)`, replica.NodeID).Scan(&supported); err != nil {
-				return models.App{}, err
-			}
-			if !supported {
-				return models.App{}, models.ErrRouteNode
-			}
+	}
+	if app.RequiresL4() {
+		var unsupported bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM placements p JOIN nodes n ON n.node_id=p.node_id
+			WHERE p.managed_app_id=? AND n.l4_services=0)`, app.ID).Scan(&unsupported); err != nil {
+			return models.App{}, err
+		}
+		if unsupported {
+			return models.App{}, models.ErrL4Node
 		}
 	}
 	if !change.Create {
@@ -116,17 +154,31 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		if !exists {
 			return models.App{}, models.ErrAppNotFound
 		}
-		var oldDomain sql.NullString
+		var oldConfig []byte
 		var deleting bool
-		if err := tx.QueryRowContext(ctx, `SELECT json_extract(config, '$.domain'),
-			EXISTS(SELECT 1 FROM route_deletions WHERE app_id=apps.app_id) FROM apps WHERE app_id=?`, app.ID).Scan(&oldDomain, &deleting); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT config,
+			EXISTS(SELECT 1 FROM route_deletions WHERE app_id=apps.app_id) FROM apps WHERE app_id=?`, app.ID).Scan(&oldConfig, &deleting); err != nil {
 			return models.App{}, err
+		}
+		var old models.AppConfig
+		if err := json.Unmarshal(oldConfig, &old); err != nil {
+			return models.App{}, fmt.Errorf("decode existing app config: %w", err)
 		}
 		if deleting {
 			return models.App{}, models.ErrAppDeleting
 		}
-		if oldDomain.Valid && oldDomain.String != "" && oldDomain.String != app.Domain {
+		if (old.Domain != "" && old.Domain != app.Domain) || (old.PublicPort != 0 && old.PublicPort != app.PublicPort) {
 			return models.App{}, models.ErrRouteChange
+		}
+		oldProtocol, newProtocol := old.TransportProtocol, app.TransportProtocol
+		if oldProtocol == "" {
+			oldProtocol = "tcp"
+		}
+		if newProtocol == "" {
+			newProtocol = "tcp"
+		}
+		if oldProtocol != newProtocol || old.HealthPort != app.HealthPort {
+			return models.App{}, models.ErrTransportChange
 		}
 		var automatic bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM app_scheduling WHERE app_id=?)`, app.ID).Scan(&automatic); err != nil {
@@ -141,9 +193,19 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		_, err = tx.ExecContext(ctx, `INSERT INTO apps (app_id, slug, config, config_version) VALUES (?, ?, ?, 1)`,
 			app.ID, app.Slug, config)
 	} else {
-		err = tx.QueryRowContext(ctx, `
+		if change.ExpectedVersion != nil {
+			err = tx.QueryRowContext(ctx, `
+			UPDATE apps SET slug=?, config=?, config_version=config_version+1
+			WHERE app_id=? AND config_version=? RETURNING config_version`,
+				app.Slug, config, app.ID, *change.ExpectedVersion).Scan(&app.ConfigVersion)
+			if errors.Is(err, sql.ErrNoRows) {
+				return models.App{}, models.ErrAppVersionConflict
+			}
+		} else {
+			err = tx.QueryRowContext(ctx, `
 			UPDATE apps SET slug=?, config=?, config_version=config_version+1 WHERE app_id=? RETURNING config_version`,
-			app.Slug, config, app.ID).Scan(&app.ConfigVersion)
+				app.Slug, config, app.ID).Scan(&app.ConfigVersion)
+		}
 	}
 	if err != nil {
 		var dbErr *sqlite.Error
@@ -177,8 +239,35 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 			}
 		}
 	} else {
-		if err := updateAppReplicas(ctx, tx, change); err != nil {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM pending_app_replicas WHERE app_id=?`, app.ID); err != nil {
 			return models.App{}, err
+		}
+		var err error
+		if app.Image == "" {
+			err = savePendingAppReplicas(ctx, tx, change)
+		} else {
+			err = updateAppReplicas(ctx, tx, change)
+		}
+		if err != nil {
+			return models.App{}, err
+		}
+	}
+	if change.DeploymentID != "" {
+		if change.ExpectedVersion == nil || change.Create {
+			return models.App{}, models.ErrAppVersionConflict
+		}
+		result, err := tx.ExecContext(ctx, `UPDATE builds SET status='succeeded'
+			WHERE build_id=? AND status='published' AND app_id=? AND expected_version=?`,
+			change.DeploymentID, app.ID, *change.ExpectedVersion)
+		if err != nil {
+			return models.App{}, err
+		}
+		count, err := result.RowsAffected()
+		if err != nil {
+			return models.App{}, err
+		}
+		if count != 1 {
+			return models.App{}, models.ErrAppVersionConflict
 		}
 	}
 	apps, err := ReadApps(ctx, tx, app.ID)
@@ -188,22 +277,29 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 	if len(apps) != 1 {
 		return models.App{}, fmt.Errorf("app %q missing after write", app.ID)
 	}
-	return apps[0], tx.Commit()
+	return apps[0], commitAndNotify(tx, s.notify)
 }
 
 func saveScheduledApp(ctx context.Context, tx *sql.Tx, app models.App, config []byte, create bool) error {
 	policy := app.Autoscaling
+	desired := app.ReplicaCount
+	if policy.IsEnabled() {
+		desired = policy.MinReplicas
+	}
 	if create {
 		app.ConfigVersion = 1
 		if _, err := tx.ExecContext(ctx, `INSERT INTO app_scheduling
-			(app_id,min_replicas,max_replicas,target_cpu_percent,desired_replicas)
-			VALUES (?,?,?,?,?)`, app.ID, policy.MinReplicas, policy.MaxReplicas, policy.TargetCPUPercent, policy.MinReplicas); err != nil {
+			(app_id,min_replicas,max_replicas,target_cpu_percent,desired_replicas,hpa_enabled,target_memory_percent,fixed_replicas)
+			VALUES (?,?,?,?,?,?,?,?)`, app.ID, policy.MinReplicas, policy.MaxReplicas, policy.TargetCPUPercent, desired,
+			policy.IsEnabled(), policy.TargetMemoryPercent, app.ReplicaCount); err != nil {
 			return err
 		}
 	} else {
 		if _, err := tx.ExecContext(ctx, `UPDATE app_scheduling SET min_replicas=?, max_replicas=?,
-			target_cpu_percent=?, desired_replicas=MIN(MAX(desired_replicas, ?), ?) WHERE app_id=?`,
-			policy.MinReplicas, policy.MaxReplicas, policy.TargetCPUPercent, policy.MinReplicas, policy.MaxReplicas, app.ID); err != nil {
+			target_cpu_percent=?, target_memory_percent=?, hpa_enabled=?, fixed_replicas=?,
+			desired_replicas=CASE WHEN ? THEN MIN(MAX(desired_replicas, ?), ?) ELSE ? END WHERE app_id=?`,
+			policy.MinReplicas, policy.MaxReplicas, policy.TargetCPUPercent, policy.TargetMemoryPercent,
+			policy.IsEnabled(), app.ReplicaCount, policy.IsEnabled(), policy.MinReplicas, policy.MaxReplicas, app.ReplicaCount, app.ID); err != nil {
 			return err
 		}
 	}
@@ -214,7 +310,67 @@ func saveScheduledApp(ctx context.Context, tx *sql.Tx, app models.App, config []
 	_, err := tx.ExecContext(ctx, `
 		INSERT INTO app_revision_secrets (app_id,version,filename,mount_path,ciphertext)
 		SELECT app_id, ?, filename, mount_path, ciphertext FROM app_secrets WHERE app_id=?`, app.ConfigVersion, app.ID)
-	return err
+	if err != nil {
+		return err
+	}
+	if len(app.MigrationCommand) != 0 && app.Image == "" {
+		return validateMigrationSecretMounts(ctx, tx, app.ID, app.ConfigVersion, app.Volumes)
+	}
+	if len(app.MigrationCommand) != 0 {
+		return enqueueMigrationTx(ctx, tx, uuid.New().String(), app.ID, app.ConfigVersion, app.MigrationCommand, time.Now())
+	}
+	return nil
+}
+
+func validateReplicaNode(ctx context.Context, tx *sql.Tx, app models.App, nodeID string, hasSecrets, hasNodeToken, checkPull bool) error {
+	var routeOK, fencingOK, l4OK, imagePullOK bool
+	err := tx.QueryRowContext(ctx, `SELECT route_coordination, self_fencing, l4_services, image_pull FROM nodes WHERE node_id=?`, nodeID).
+		Scan(&routeOK, &fencingOK, &l4OK, &imagePullOK)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: %s", models.ErrReplicaNode, nodeID)
+	}
+	if err != nil {
+		return err
+	}
+	if app.Routed() && (!routeOK || !fencingOK) {
+		return models.ErrRouteNode
+	}
+	if app.RequiresL4() && !l4OK {
+		return models.ErrL4Node
+	}
+	if checkPull && app.PullImage && !imagePullOK {
+		return fmt.Errorf("%w: node %s does not support image refresh", models.ErrInvalidApp, nodeID)
+	}
+	if hasSecrets && !hasNodeToken {
+		return fmt.Errorf("%w: %s", models.ErrSecretNode, nodeID)
+	}
+	return nil
+}
+
+func savePendingAppReplicas(ctx context.Context, tx *sql.Tx, change models.AppMutation) error {
+	app := change.App
+	var hasSecrets bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM app_secrets WHERE app_id=?)`, app.ID).Scan(&hasSecrets); err != nil {
+		return err
+	}
+	for _, replica := range app.Replicas {
+		if err := validateReplicaNode(ctx, tx, app, replica.NodeID, hasSecrets, change.HasNodeToken[replica.NodeID], false); err != nil {
+			return err
+		}
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM placements WHERE placement_id=?
+			UNION ALL SELECT 1 FROM pending_app_replicas WHERE placement_id=?)`, replica.ID, replica.ID).Scan(&taken); err != nil {
+			return err
+		}
+		if taken {
+			return models.ErrPlacementTaken
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO pending_app_replicas (placement_id,app_id,node_id) VALUES (?,?,?)`,
+			replica.ID, app.ID, replica.NodeID); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func updateAppReplicas(ctx context.Context, tx *sql.Tx, change models.AppMutation) error {
@@ -245,17 +401,17 @@ func updateAppReplicas(ctx context.Context, tx *sql.Tx, change models.AppMutatio
 
 	keep := make([]string, 0, len(app.Replicas))
 	for _, replica := range app.Replicas {
-		var exists bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM nodes WHERE node_id=?)`, replica.NodeID).Scan(&exists); err != nil {
+		var pending bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM pending_app_replicas WHERE placement_id=?)`, replica.ID).Scan(&pending); err != nil {
 			return err
 		}
-		if !exists {
-			return fmt.Errorf("%w: %s", models.ErrReplicaNode, replica.NodeID)
+		if pending {
+			return models.ErrPlacementTaken
 		}
-		if hasSecrets && !change.HasNodeToken[replica.NodeID] {
-			return fmt.Errorf("%w: %s", models.ErrSecretNode, replica.NodeID)
+		if err := validateReplicaNode(ctx, tx, app, replica.NodeID, hasSecrets, change.HasNodeToken[replica.NodeID], true); err != nil {
+			return err
 		}
-		if app.Domain != "" {
+		if app.Routed() {
 			var otherNode bool
 			if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM placements WHERE placement_id=? AND managed_app_id=? AND node_id<>?)`,
 				replica.ID, app.ID, replica.NodeID).Scan(&otherNode); err != nil {
@@ -289,7 +445,7 @@ func updateAppReplicas(ctx context.Context, tx *sql.Tx, change models.AppMutatio
 		return err
 	}
 	query := `DELETE FROM placements WHERE managed_app_id=? AND placement_id NOT IN (SELECT value FROM json_each(?))`
-	if app.Domain != "" {
+	if app.Routed() {
 		query = `UPDATE placements SET route_draining=1 WHERE managed_app_id=? AND placement_id NOT IN (SELECT value FROM json_each(?))`
 	}
 	if _, err := tx.ExecContext(ctx, query, app.ID, string(ids)); err != nil {
@@ -309,21 +465,33 @@ func (s *AppStore) DeleteApp(ctx context.Context, id string) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	var domain sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT json_extract(config,'$.domain') FROM apps WHERE app_id=?`, id).Scan(&domain); err != nil {
+	var config []byte
+	if err := tx.QueryRowContext(ctx, `SELECT config FROM apps WHERE app_id=?`, id).Scan(&config); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return false, models.ErrAppNotFound
 		}
 		return false, err
 	}
-	if domain.Valid && domain.String != "" {
+	var migrationActive bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_runs WHERE kind='migration' AND app_id=?
+		AND status IN ('queued','assigned','running','uncertain'))`, id).Scan(&migrationActive); err != nil {
+		return false, err
+	}
+	if migrationActive {
+		return false, models.ErrAppMigrationActive
+	}
+	var app models.AppConfig
+	if err := json.Unmarshal(config, &app); err != nil {
+		return false, fmt.Errorf("decode app config: %w", err)
+	}
+	if app.Routed() {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO route_deletions(app_id) VALUES(?)`, id); err != nil {
 			return false, err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE placements SET route_draining=1 WHERE managed_app_id=?`, id); err != nil {
 			return false, err
 		}
-		return true, tx.Commit()
+		return true, commitAndNotify(tx, s.notify)
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE nodes SET revision=revision+1
 		WHERE node_id IN (SELECT node_id FROM placements WHERE managed_app_id=?)`, id); err != nil {
@@ -338,5 +506,5 @@ func (s *AppStore) DeleteApp(ctx context.Context, id string) (bool, error) {
 	} else if n == 0 {
 		return false, models.ErrAppNotFound
 	}
-	return false, tx.Commit()
+	return false, commitAndNotify(tx, s.notify)
 }

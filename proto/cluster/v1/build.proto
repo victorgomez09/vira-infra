@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package cluster.v1;
+
+option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1";
+
+message BuildAgent {
+  string node_id = 1;
+  string token = 2;
+  string arch = 3;
+  string registry = 4;
+  bool source_selection = 5;
+}
+
+message PollBuildRequest {
+  BuildAgent agent = 1;
+}
+
+message BuildAssignment {
+  string id = 1;
+  string lease = 2;
+  string repository = 3;
+  string revision = 4;
+  string image = 5;
+  string branch = 6;
+  string path = 7;
+}
+
+message BuildLeaseRequest {
+  BuildAgent agent = 1;
+  string id = 2;
+  string lease = 3;
+}
+
+message FinishBuildRequest {
+  BuildLeaseRequest assignment = 1;
+  string error = 2;
+}
+
+message BuildAck {}

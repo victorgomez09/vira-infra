@@ -1,0 +1,15 @@
+meta {
+  name: Listar CronJobs
+  type: http
+  seq: 18
+}
+
+get {
+  url: {{api_url}}/api/v1/cron-jobs?limit=50&offset=0
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

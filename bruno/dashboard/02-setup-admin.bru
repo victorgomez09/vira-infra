@@ -1,0 +1,23 @@
+meta {
+  name: Crear administrador inicial
+  type: http
+  seq: 2
+}
+
+post {
+  url: {{dashboard_url}}/api/setup
+  body: json
+  auth: none
+}
+
+headers {
+  Origin: {{dashboard_url}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "username": "{{dashboard_user}}",
+    "password": "{{dashboard_password}}"
+  }
+}

@@ -63,5 +63,14 @@ func (d *DockerRuntime) ConfigureMesh(ctx context.Context, subnet, nodeIP string
 		return errors.New("existing Docker mesh network has unexpected configuration")
 	}
 	d.meshIP = ip
+	d.meshGateway = n.IPAM.Config[0].Gateway
 	return nil
+}
+
+func (d *DockerRuntime) EnableInternalDNS() (netip.Addr, error) {
+	if !d.meshGateway.Is4() {
+		return netip.Addr{}, errors.New("managed Docker network has no IPv4 gateway")
+	}
+	d.internalDNS = d.meshGateway
+	return d.internalDNS, nil
 }

@@ -1,0 +1,15 @@
+meta {
+  name: Eliminar aplicación
+  type: http
+  seq: 9
+}
+
+delete {
+  url: {{api_url}}/api/v1/apps/{{app_id}}
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

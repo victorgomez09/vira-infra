@@ -1,0 +1,15 @@
+meta {
+  name: Cerrar sesión
+  type: http
+  seq: 14
+}
+
+post {
+  url: {{dashboard_url}}/api/logout
+  body: none
+  auth: none
+}
+
+headers {
+  Origin: {{dashboard_url}}
+}

@@ -1,0 +1,15 @@
+meta {
+  name: Consultar CronJob
+  type: http
+  seq: 19
+}
+
+get {
+  url: {{api_url}}/api/v1/cron-jobs/{{cron_id}}
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

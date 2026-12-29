@@ -1,0 +1,15 @@
+meta {
+  name: Listar nodos
+  type: http
+  seq: 2
+}
+
+get {
+  url: {{api_url}}/api/v1/nodes
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

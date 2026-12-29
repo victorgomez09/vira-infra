@@ -1,0 +1,40 @@
+syntax = "proto3";
+
+package cluster.v1;
+
+option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1";
+
+import "cluster/v1/workload.proto";
+
+message JobAgent {
+  string node_id = 1;
+  string token = 2;
+}
+
+message PollJobRequest {
+  JobAgent agent = 1;
+}
+
+message JobAssignment {
+  string id = 1;
+  string image = 2;
+  repeated string command = 3;
+  map<string, string> env_vars = 4;
+  uint64 cpu_millicores = 5;
+  uint64 memory_bytes = 6;
+  repeated SecretFile secret_files = 7;
+  repeated VolumeMount volumes = 8;
+  string storage_owner = 9;
+  string state = 10;
+  int32 exit_code = 11;
+  bool pull_image = 12;
+}
+
+message ReportJobRequest {
+  JobAgent agent = 1;
+  string id = 2;
+  string state = 3;
+  int32 exit_code = 4;
+}
+
+message JobAck {}

@@ -6,6 +6,8 @@ option go_package = "github.com/victorgomez09/vira-infra/proto/cluster/v1;cluste
 
 import "cluster/v1/agent.proto";
 import "cluster/v1/proxy.proto";
+import "cluster/v1/build.proto";
+import "cluster/v1/job.proto";
 
 service ClusterControl {
   // Authenticated bootstrap and peer discovery for the managed WireGuard mesh.
@@ -16,4 +18,10 @@ service ClusterControl {
 
   // Canal de suscripcion para el Edge Proxy (recibe cambios de rutas L7 en tiempo real)
   rpc WatchRoutes(ProxyHandshake) returns (stream RouteTableUpdate);
+
+  rpc PollBuild(PollBuildRequest) returns (BuildAssignment);
+  rpc RenewBuild(BuildLeaseRequest) returns (BuildAck);
+  rpc FinishBuild(FinishBuildRequest) returns (BuildAck);
+  rpc PollJob(PollJobRequest) returns (JobAssignment);
+  rpc ReportJob(ReportJobRequest) returns (JobAck);
 }

@@ -1,0 +1,47 @@
+meta {
+  name: Crear aplicación desde fuente
+  type: http
+  seq: 24
+}
+
+post {
+  url: {{api_url}}/api/v1/apps
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "slug": "source-demo",
+    "build": {
+      "repository": "https://github.com/example/app.git",
+      "branch": "main",
+      "path": "backend"
+    },
+    "internal_port": 8080,
+    "health_path": "/",
+    "cpu_millicores": 250,
+    "memory_bytes": 268435456,
+    "target_arch": "amd64",
+    "volumes": [
+      {
+        "name": "source-data",
+        "container_path": "/data",
+        "read_only": false
+      }
+    ],
+    "replica_count": 1
+  }
+}
+
+docs {
+  Configura BUILD_REGISTRY en el control plane y los agentes antes de usar esta petición. Sustituye el repositorio de ejemplo por uno accesible.
+  No envíes image ni build.image. El control plane genera el destino y el primer despliegue construye automáticamente.
+  Se puede enviar revision en lugar de branch; si se omiten ambos, se usa la rama predeterminada.
+  El volumen requiere GlusterFS montado en SHARED_STORAGE_ROOT de cada agente. No basta con crear el directorio.
+}

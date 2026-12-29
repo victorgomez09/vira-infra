@@ -1,10 +1,9 @@
 package config
 
 import (
-	"fmt"
 	"os"
 
-	"github.com/joho/godotenv"
+	"github.com/victorgomez09/vira-infra/internal/envfile"
 )
 
 type Config struct {
@@ -19,10 +18,12 @@ type Config struct {
 	GRPCTLSAutoDir       string
 	GRPCTLSServerName    string
 	MeshEnabled          string
+	AllowUnfencedNodes   string
 	MeshNodeCIDR         string
 	MeshContainerCIDR    string
 	AppSecretsKey        string
 	NodeTokens           string
+	BuildRegistry        string
 	SSHIdentityFile      string
 	SSHKnownHostsFile    string
 	RouteProxy           string
@@ -39,20 +40,27 @@ func Load(path string) (Config, error) {
 	return load(path, os.LookupEnv)
 }
 
-func load(path string, lookup func(string) (string, bool)) (Config, error) {
-	var values map[string]string
-	data, err := os.ReadFile(path)
+// LoadPreferred uses the legacy file only when the service-specific file is absent.
+func LoadPreferred(path, legacy string) (Config, error) {
+	values, exists, err := envfile.Read(path)
 	if err != nil {
-		if !os.IsNotExist(err) {
-			return Config{}, fmt.Errorf("load configuration file %q: %w", path, err)
-		}
-	} else {
-		var parseErr error
-		values, parseErr = godotenv.UnmarshalBytes(data)
-		if parseErr != nil {
-			return Config{}, fmt.Errorf("load configuration file %q: invalid dotenv syntax", path)
-		}
+		return Config{}, err
 	}
+	if !exists {
+		return Load(legacy)
+	}
+	return fromValues(values, os.LookupEnv), nil
+}
+
+func load(path string, lookup func(string) (string, bool)) (Config, error) {
+	values, _, err := envfile.Read(path)
+	if err != nil {
+		return Config{}, err
+	}
+	return fromValues(values, lookup), nil
+}
+
+func fromValues(values map[string]string, lookup func(string) (string, bool)) Config {
 	get := func(key, fallback string) string {
 		value, ok := lookup(key)
 		if !ok {
@@ -75,10 +83,12 @@ func load(path string, lookup func(string) (string, bool)) (Config, error) {
 		GRPCTLSAutoDir:       get("GRPC_TLS_AUTO_DIR", ""),
 		GRPCTLSServerName:    get("GRPC_TLS_SERVER_NAME", ""),
 		MeshEnabled:          get("MESH_ENABLED", "false"),
+		AllowUnfencedNodes:   get("ALLOW_UNFENCED_NODES", "false"),
 		MeshNodeCIDR:         get("MESH_NODE_CIDR", "10.245.0.0/16"),
 		MeshContainerCIDR:    get("MESH_CONTAINER_CIDR", "10.246.0.0/16"),
 		AppSecretsKey:        get("APP_SECRETS_KEY", ""),
 		NodeTokens:           get("NODE_TOKENS", ""),
+		BuildRegistry:        get("BUILD_REGISTRY", ""),
 		SSHIdentityFile:      get("SSH_IDENTITY_FILE", ""),
 		SSHKnownHostsFile:    get("SSH_KNOWN_HOSTS_FILE", ""),
 		RouteProxy:           get("ROUTE_PROXY", ""),
@@ -88,5 +98,5 @@ func load(path string, lookup func(string) (string, bool)) (Config, error) {
 		TraefikCertResolver:  get("TRAEFIK_CERT_RESOLVER", ""),
 		TraefikEntryPoint:    get("TRAEFIK_ENTRYPOINT", "websecure"),
 		CaddyServerID:        get("CADDY_SERVER_ID", "vira-ingress"),
-	}, nil
+	}
 }

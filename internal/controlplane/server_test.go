@@ -123,6 +123,21 @@ func TestFencingAgentReceivesHeartbeatAcknowledgements(t *testing.T) {
 	}
 }
 
+func TestPlacementChangesArePushedWithoutHeartbeat(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	api, rpc, stop := startControlPlane(t, ctx, filepath.Join(t.TempDir(), "cluster.db"), SecretService{})
+	defer stop()
+	stream := connectAgent(t, ctx, rpc, "join-token")
+	receiveDesired(t, stream)
+	request(t, api, http.MethodPut, "/api/v1/nodes/node-1/placements", "api-token",
+		`{"placements":[{"placement_id":"replica","app_id":"app","spec":{"app_slug":"example","image":"nginx:1","config_version":1,"internal_port":80}}]}`, http.StatusOK)
+	update := receiveDesired(t, stream)
+	if len(update.Placements) != 1 || update.Placements[0].PlacementId != "replica" {
+		t.Fatalf("unexpected pushed placement: %v", update)
+	}
+}
+
 func TestRequireIndividualNodeTokens(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()

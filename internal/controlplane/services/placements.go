@@ -82,6 +82,11 @@ func validPlacement(nodeID string, p *pb.Placement) bool {
 		spec.InternalPort == 0 || spec.InternalPort > 65535 || len(spec.SecretFiles) != 0 {
 		return false
 	}
+	if (spec.HealthProtocol != "" && spec.HealthProtocol != "http" && spec.HealthProtocol != "tcp") ||
+		(spec.HealthProtocol == "tcp" && spec.HealthPath != "") ||
+		!ValidTransport(spec.TransportProtocol, spec.InternalPort, spec.HealthPort, 0, "") {
+		return false
+	}
 	seenNames, seenPaths := make(map[string]bool, len(spec.Volumes)), make(map[string]bool, len(spec.Volumes))
 	for _, volume := range spec.Volumes {
 		if volume == nil {

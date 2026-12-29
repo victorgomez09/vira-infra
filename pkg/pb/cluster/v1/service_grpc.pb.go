@@ -22,6 +22,11 @@ const (
 	ClusterControl_RefreshMesh_FullMethodName = "/cluster.v1.ClusterControl/RefreshMesh"
 	ClusterControl_StreamSync_FullMethodName  = "/cluster.v1.ClusterControl/StreamSync"
 	ClusterControl_WatchRoutes_FullMethodName = "/cluster.v1.ClusterControl/WatchRoutes"
+	ClusterControl_PollBuild_FullMethodName   = "/cluster.v1.ClusterControl/PollBuild"
+	ClusterControl_RenewBuild_FullMethodName  = "/cluster.v1.ClusterControl/RenewBuild"
+	ClusterControl_FinishBuild_FullMethodName = "/cluster.v1.ClusterControl/FinishBuild"
+	ClusterControl_PollJob_FullMethodName     = "/cluster.v1.ClusterControl/PollJob"
+	ClusterControl_ReportJob_FullMethodName   = "/cluster.v1.ClusterControl/ReportJob"
 )
 
 // ClusterControlClient is the client API for ClusterControl service.
@@ -34,6 +39,11 @@ type ClusterControlClient interface {
 	StreamSync(ctx context.Context, opts ...grpc.CallOption) (grpc.BidiStreamingClient[AgentToControl, ControlToAgent], error)
 	// Canal de suscripcion para el Edge Proxy (recibe cambios de rutas L7 en tiempo real)
 	WatchRoutes(ctx context.Context, in *ProxyHandshake, opts ...grpc.CallOption) (grpc.ServerStreamingClient[RouteTableUpdate], error)
+	PollBuild(ctx context.Context, in *PollBuildRequest, opts ...grpc.CallOption) (*BuildAssignment, error)
+	RenewBuild(ctx context.Context, in *BuildLeaseRequest, opts ...grpc.CallOption) (*BuildAck, error)
+	FinishBuild(ctx context.Context, in *FinishBuildRequest, opts ...grpc.CallOption) (*BuildAck, error)
+	PollJob(ctx context.Context, in *PollJobRequest, opts ...grpc.CallOption) (*JobAssignment, error)
+	ReportJob(ctx context.Context, in *ReportJobRequest, opts ...grpc.CallOption) (*JobAck, error)
 }
 
 type clusterControlClient struct {
@@ -86,6 +96,56 @@ func (c *clusterControlClient) WatchRoutes(ctx context.Context, in *ProxyHandsha
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ClusterControl_WatchRoutesClient = grpc.ServerStreamingClient[RouteTableUpdate]
 
+func (c *clusterControlClient) PollBuild(ctx context.Context, in *PollBuildRequest, opts ...grpc.CallOption) (*BuildAssignment, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BuildAssignment)
+	err := c.cc.Invoke(ctx, ClusterControl_PollBuild_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterControlClient) RenewBuild(ctx context.Context, in *BuildLeaseRequest, opts ...grpc.CallOption) (*BuildAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BuildAck)
+	err := c.cc.Invoke(ctx, ClusterControl_RenewBuild_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterControlClient) FinishBuild(ctx context.Context, in *FinishBuildRequest, opts ...grpc.CallOption) (*BuildAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(BuildAck)
+	err := c.cc.Invoke(ctx, ClusterControl_FinishBuild_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterControlClient) PollJob(ctx context.Context, in *PollJobRequest, opts ...grpc.CallOption) (*JobAssignment, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JobAssignment)
+	err := c.cc.Invoke(ctx, ClusterControl_PollJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *clusterControlClient) ReportJob(ctx context.Context, in *ReportJobRequest, opts ...grpc.CallOption) (*JobAck, error) {
+	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
+	out := new(JobAck)
+	err := c.cc.Invoke(ctx, ClusterControl_ReportJob_FullMethodName, in, out, cOpts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 // ClusterControlServer is the server API for ClusterControl service.
 // All implementations must embed UnimplementedClusterControlServer
 // for forward compatibility.
@@ -96,6 +156,11 @@ type ClusterControlServer interface {
 	StreamSync(grpc.BidiStreamingServer[AgentToControl, ControlToAgent]) error
 	// Canal de suscripcion para el Edge Proxy (recibe cambios de rutas L7 en tiempo real)
 	WatchRoutes(*ProxyHandshake, grpc.ServerStreamingServer[RouteTableUpdate]) error
+	PollBuild(context.Context, *PollBuildRequest) (*BuildAssignment, error)
+	RenewBuild(context.Context, *BuildLeaseRequest) (*BuildAck, error)
+	FinishBuild(context.Context, *FinishBuildRequest) (*BuildAck, error)
+	PollJob(context.Context, *PollJobRequest) (*JobAssignment, error)
+	ReportJob(context.Context, *ReportJobRequest) (*JobAck, error)
 	mustEmbedUnimplementedClusterControlServer()
 }
 
@@ -114,6 +179,21 @@ func (UnimplementedClusterControlServer) StreamSync(grpc.BidiStreamingServer[Age
 }
 func (UnimplementedClusterControlServer) WatchRoutes(*ProxyHandshake, grpc.ServerStreamingServer[RouteTableUpdate]) error {
 	return status.Error(codes.Unimplemented, "method WatchRoutes not implemented")
+}
+func (UnimplementedClusterControlServer) PollBuild(context.Context, *PollBuildRequest) (*BuildAssignment, error) {
+	return nil, status.Error(codes.Unimplemented, "method PollBuild not implemented")
+}
+func (UnimplementedClusterControlServer) RenewBuild(context.Context, *BuildLeaseRequest) (*BuildAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method RenewBuild not implemented")
+}
+func (UnimplementedClusterControlServer) FinishBuild(context.Context, *FinishBuildRequest) (*BuildAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method FinishBuild not implemented")
+}
+func (UnimplementedClusterControlServer) PollJob(context.Context, *PollJobRequest) (*JobAssignment, error) {
+	return nil, status.Error(codes.Unimplemented, "method PollJob not implemented")
+}
+func (UnimplementedClusterControlServer) ReportJob(context.Context, *ReportJobRequest) (*JobAck, error) {
+	return nil, status.Error(codes.Unimplemented, "method ReportJob not implemented")
 }
 func (UnimplementedClusterControlServer) mustEmbedUnimplementedClusterControlServer() {}
 func (UnimplementedClusterControlServer) testEmbeddedByValue()                        {}
@@ -172,6 +252,96 @@ func _ClusterControl_WatchRoutes_Handler(srv interface{}, stream grpc.ServerStre
 // This type alias is provided for backwards compatibility with existing code that references the prior non-generic stream type by name.
 type ClusterControl_WatchRoutesServer = grpc.ServerStreamingServer[RouteTableUpdate]
 
+func _ClusterControl_PollBuild_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PollBuildRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).PollBuild(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_PollBuild_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).PollBuild(ctx, req.(*PollBuildRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ClusterControl_RenewBuild_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(BuildLeaseRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).RenewBuild(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_RenewBuild_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).RenewBuild(ctx, req.(*BuildLeaseRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ClusterControl_FinishBuild_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(FinishBuildRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).FinishBuild(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_FinishBuild_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).FinishBuild(ctx, req.(*FinishBuildRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ClusterControl_PollJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(PollJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).PollJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_PollJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).PollJob(ctx, req.(*PollJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _ClusterControl_ReportJob_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(ReportJobRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(ClusterControlServer).ReportJob(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: ClusterControl_ReportJob_FullMethodName,
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(ClusterControlServer).ReportJob(ctx, req.(*ReportJobRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 // ClusterControl_ServiceDesc is the grpc.ServiceDesc for ClusterControl service.
 // It's only intended for direct use with grpc.RegisterService,
 // and not to be introspected or modified (even as a copy)
@@ -182,6 +352,26 @@ var ClusterControl_ServiceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "RefreshMesh",
 			Handler:    _ClusterControl_RefreshMesh_Handler,
+		},
+		{
+			MethodName: "PollBuild",
+			Handler:    _ClusterControl_PollBuild_Handler,
+		},
+		{
+			MethodName: "RenewBuild",
+			Handler:    _ClusterControl_RenewBuild_Handler,
+		},
+		{
+			MethodName: "FinishBuild",
+			Handler:    _ClusterControl_FinishBuild_Handler,
+		},
+		{
+			MethodName: "PollJob",
+			Handler:    _ClusterControl_PollJob_Handler,
+		},
+		{
+			MethodName: "ReportJob",
+			Handler:    _ClusterControl_ReportJob_Handler,
 		},
 	},
 	Streams: []grpc.StreamDesc{

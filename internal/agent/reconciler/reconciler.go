@@ -29,6 +29,7 @@ const (
 type containerRuntime interface {
 	ListManaged(ctx context.Context) ([]runtime.ManagedContainer, error)
 	EnsureImage(ctx context.Context, imageRef string) error
+	PullImage(ctx context.Context, imageRef string) error
 	RunContainer(ctx context.Context, placement *pb.Placement, secretMounts []secrets.VolumeBinding) (string, uint32, error)
 	StopAndRemoveContainer(ctx context.Context, containerID string) error
 	GetContainerStats(ctx context.Context, containerID string) (float64, uint64, uint64, error)
@@ -99,6 +100,7 @@ func (r *Reconciler) SetDesiredState(update *pb.DesiredStateUpdate) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
+	log.Printf("[reconciler] SetDesiredState revision=%d placements=%d", update.Revision, len(update.Placements))
 	r.desiredState = make(map[string]*pb.Placement, len(update.Placements))
 	for _, placement := range update.Placements {
 		r.desiredState[placement.PlacementId] = placement
@@ -113,14 +115,17 @@ func (r *Reconciler) SetDesiredState(update *pb.DesiredStateUpdate) {
 func (r *Reconciler) Start(ctx context.Context, interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	log.Printf("[reconciler] loop started interval=%s", interval)
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			log.Printf("[reconciler] iteration trigger=ticker")
 			r.ReconcileOnce(ctx)
 		case <-r.triggerCh:
+			log.Printf("[reconciler] iteration trigger=desired_state")
 			r.ReconcileOnce(ctx)
 		}
 	}
@@ -136,9 +141,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 		return
 	}
 	desired := make(map[string]*pb.Placement, len(r.desiredState))
-	for k, v := range r.desiredState {
-		desired[k] = v
-	}
+	maps.Copy(desired, r.desiredState)
 	r.mu.RUnlock()
 
 	// 2. inventory of managed containers
@@ -147,6 +150,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 		log.Printf("failed to list managed containers: %v", err)
 		return
 	}
+	log.Printf("[reconciler] ReconcileOnce desired=%d managed_containers=%d", len(desired), len(managed))
 
 	byPlacement := make(map[string][]runtime.ManagedContainer)
 	for _, c := range managed {
@@ -156,6 +160,7 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 		if _, assigned := desired[id]; assigned {
 			continue
 		}
+		log.Printf("[reconciler] removing orphan placement=%s containers=%d", id, len(containers))
 		r.prober.Unregister(health.Target{PlacementId: id})
 		allRemoved := true
 		for _, container := range containers {
@@ -190,19 +195,19 @@ func (r *Reconciler) ReconcileOnce(ctx context.Context) {
 		if _, ok := desired[id]; !ok {
 			delete(r.rollouts, id)
 		}
-		for id := range r.draining {
-			if _, ok := desired[id]; !ok {
-				delete(r.draining, id)
-			}
-			r.requestMu.Lock()
-			for id := range r.routeRequests {
-				if _, ok := desired[id]; !ok {
-					delete(r.routeRequests, id)
-				}
-			}
-			r.requestMu.Unlock()
+	}
+	for id := range r.draining {
+		if _, ok := desired[id]; !ok {
+			delete(r.draining, id)
 		}
 	}
+	r.requestMu.Lock()
+	for id := range r.routeRequests {
+		if _, ok := desired[id]; !ok {
+			delete(r.routeRequests, id)
+		}
+	}
+	r.requestMu.Unlock()
 }
 
 // Fence removes managed containers and prevents reconciliation until a new
@@ -266,10 +271,14 @@ func (r *Reconciler) BuildObservedPlacements(ctx context.Context) []*pb.Placemen
 				cpu, mem, _, err := r.rt.GetContainerStats(ctx, c.ContainerID)
 				status.MemoryMb = mem / 1024 / 1024
 				if err != nil {
-					log.Printf("failed to get stats of container %s: %v", c.ContainerID, err)
+					if !errors.Is(err, runtime.ErrCPUSamplePending) {
+						log.Printf("failed to get stats of container %s: %v", c.ContainerID, err)
+					}
 				} else {
 					status.CpuPercent = float32(cpu)
 					status.CpuSampleValid = true
+					status.MemoryBytes = mem
+					status.MemorySampleValid = true
 				}
 			} else {
 				status.State = "restarting"
@@ -291,6 +300,7 @@ func (r *Reconciler) BuildObservedPlacements(ctx context.Context) []*pb.Placemen
 			status.PreviousBackends = append(status.PreviousBackends, &pb.BackendStatus{
 				ContainerId: c.ContainerID, ConfigVersion: c.ConfigVersion, HostPort: c.HostPort,
 				HealthStatus: r.prober.GetStatus(health.Target{PlacementId: id, HostPort: c.HostPort}),
+				ContainerIp:  c.ContainerIP,
 			})
 		}
 
@@ -332,7 +342,7 @@ func (r *Reconciler) reconcilePlacement(ctx context.Context, id string, p *pb.Pl
 	if p.Spec.RouteManaged {
 		for _, old := range olds {
 			if old.State == "running" {
-				r.prober.RegisterIfAbsent(health.Target{PlacementId: id, HostPort: old.HostPort, HealthPath: p.Spec.HealthPath})
+				r.prober.RegisterIfAbsent(targetFor(p, old.HostPort, old.ContainerIP))
 			}
 		}
 	}
@@ -340,15 +350,17 @@ func (r *Reconciler) reconcilePlacement(ctx context.Context, id string, p *pb.Pl
 	switch {
 	// Case 1: no container at all
 	case len(containers) == 0:
+		log.Printf("[reconciler] placement=%s v=%d action=start_missing", id, p.Spec.ConfigVersion)
 		r.startWithBackoff(ctx, id, p)
 
 	// Current version running
 	case current != nil && current.State == "running":
 		if len(olds) == 0 {
 			delete(r.rollouts, id)
-			target := targetFor(p, current.HostPort)
+			target := targetFor(p, current.HostPort, current.ContainerIP)
 			r.prober.Register(target)
 			healthStatus := r.prober.GetStatus(target)
+			log.Printf("[reconciler] placement=%s v=%d container=%s state=running health=%s", id, p.Spec.ConfigVersion, current.ContainerID, healthStatus)
 			if p.Spec.RouteManaged {
 				r.routeRequest(id, current.ContainerID, healthStatus == health.StatusHealthy)
 			}
@@ -374,10 +386,12 @@ func (r *Reconciler) reconcilePlacement(ctx context.Context, id string, p *pb.Pl
 			}
 			return
 		}
+		log.Printf("[reconciler] placement=%s v=%d action=progress_rollout current=%s olds=%d", id, p.Spec.ConfigVersion, current.ContainerID, len(olds))
 		r.progressRollout(ctx, id, p, current, olds)
 
 	// Case 2: current version is down. If an old version is still serving, the rollout failed.
 	case current != nil:
+		log.Printf("[reconciler] placement=%s v=%d action=current_not_running container=%s state=%s", id, p.Spec.ConfigVersion, current.ContainerID, current.State)
 		if p.Spec.RouteManaged {
 			r.recordRouteFailure(id)
 			if !r.awaitRouteDrain(id, current.ContainerID, p.Spec.RouteRejectedContainerId, p.Spec.RouteRejectedRequestId, true) {
@@ -411,7 +425,9 @@ func (r *Reconciler) reconcilePlacement(ctx context.Context, id string, p *pb.Pl
 
 	// Case 3: only an old version is running -> rolling update, keep the old one alive
 	case oldRunning != nil:
+		log.Printf("[reconciler] placement=%s v=%d action=start_rollout old_container=%s old_v=%d", id, p.Spec.ConfigVersion, oldRunning.ContainerID, oldRunning.ConfigVersion)
 		if !r.backoffElapsed(id) {
+			log.Printf("[reconciler] placement=%s waiting backoff before rollout", id)
 			return
 		}
 		r.rollouts[id] = time.Now()
@@ -421,6 +437,7 @@ func (r *Reconciler) reconcilePlacement(ctx context.Context, id string, p *pb.Pl
 
 	// Case 2: only dead old versions
 	default:
+		log.Printf("[reconciler] placement=%s v=%d action=replace_dead_olds count=%d", id, p.Spec.ConfigVersion, len(olds))
 		if !r.removeAll(ctx, olds) {
 			return
 		}
@@ -437,7 +454,7 @@ func (r *Reconciler) progressRollout(ctx context.Context, id string, p *pb.Place
 		r.rollouts[id] = started
 	}
 
-	target := targetFor(p, current.HostPort)
+	target := targetFor(p, current.HostPort, current.ContainerIP)
 	r.prober.Register(target)
 	healthStatus := r.prober.GetStatus(target)
 	if p.Spec.RouteManaged {
@@ -550,7 +567,7 @@ func (r *Reconciler) abortRollout(_ context.Context, id string, p *pb.Placement,
 	if err := r.sec.CleanupOldVersions(id, old.ConfigVersion); err != nil {
 		log.Printf("failed to clean up secrets of aborted rollout for %s: %v", id, err)
 	}
-	r.prober.Register(health.Target{PlacementId: id, HostPort: old.HostPort, HealthPath: p.Spec.HealthPath})
+	r.prober.Register(targetFor(p, old.HostPort, old.ContainerIP))
 }
 
 // startWithBackoff starts the placement unless it is in backoff. It returns true on success.
@@ -567,12 +584,20 @@ func (r *Reconciler) startWithBackoff(ctx context.Context, id string, p *pb.Plac
 	}
 
 	r.clearBackoff(id)
-	r.prober.Register(targetFor(p, hostPort))
+	if p.Spec.HealthPort == 0 {
+		r.prober.Register(targetFor(p, hostPort, ""))
+	}
 	return true
 }
 
 func (r *Reconciler) startPlacement(ctx context.Context, p *pb.Placement) (uint32, error) {
-	if err := r.rt.EnsureImage(ctx, p.Spec.Image); err != nil {
+	var err error
+	if p.Spec.PullImage {
+		err = r.rt.PullImage(ctx, p.Spec.Image)
+	} else {
+		err = r.rt.EnsureImage(ctx, p.Spec.Image)
+	}
+	if err != nil {
 		return 0, err
 	}
 	mounts, err := r.sec.Prepare(p.PlacementId, p.Spec.ConfigVersion, p.Spec.SecretFiles)
@@ -650,6 +675,7 @@ func firstRunning(containers []runtime.ManagedContainer) *runtime.ManagedContain
 	return nil
 }
 
-func targetFor(p *pb.Placement, hostPort uint32) health.Target {
-	return health.Target{PlacementId: p.PlacementId, HostPort: hostPort, HealthPath: p.Spec.HealthPath}
+func targetFor(p *pb.Placement, hostPort uint32, containerIP string) health.Target {
+	return health.Target{PlacementId: p.PlacementId, HostPort: hostPort, HealthPath: p.Spec.HealthPath,
+		HealthProtocol: p.Spec.HealthProtocol, ProbeHost: containerIP, ProbePort: p.Spec.HealthPort}
 }

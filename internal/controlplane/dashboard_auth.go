@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/argon2"
+	"modernc.org/sqlite"
+	sqlitecodes "modernc.org/sqlite/lib"
 )
 
 var dashboardUsername = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$`)
@@ -23,8 +25,21 @@ func passwordHash(password, salt []byte) []byte {
 	return argon2.IDKey(password, salt, 1, 64*1024, 4, 32)
 }
 
-// CreateDashboardUser is intended for local administration, not remote registration.
+var errDashboardSetupComplete = errors.New("dashboard setup already complete")
+var errDashboardUserExists = errors.New("dashboard user already exists")
+
+func (s *Store) dashboardSetupRequired(ctx context.Context) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM dashboard_users)`).Scan(&exists)
+	return !exists, err
+}
+
+// CreateDashboardUser creates a user for local administration or an authorized administrator.
 func (s *Store) CreateDashboardUser(ctx context.Context, username, role string, password []byte) error {
+	return s.createDashboardUser(ctx, username, role, password, false)
+}
+
+func (s *Store) createDashboardUser(ctx context.Context, username, role string, password []byte, initial bool) error {
 	if !dashboardUsername.MatchString(username) || (role != "admin" && role != "viewer") {
 		return errors.New("invalid username or role")
 	}
@@ -50,8 +65,27 @@ func (s *Store) CreateDashboardUser(ctx context.Context, username, role string, 
 			return errors.New("create an administrator before creating other users")
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `INSERT INTO dashboard_users(username,role,password_salt,password_hash) VALUES(?,?,?,?)`, username, role, salt, hash); err != nil {
+	query := `INSERT INTO dashboard_users(username,role,password_salt,password_hash) VALUES(?,?,?,?)`
+	if initial {
+		query = `INSERT INTO dashboard_users(username,role,password_salt,password_hash)
+			SELECT ?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM dashboard_users)`
+	}
+	result, err := tx.ExecContext(ctx, query, username, role, salt, hash)
+	if err != nil {
+		var dbErr *sqlite.Error
+		if errors.As(err, &dbErr) && (dbErr.Code() == sqlitecodes.SQLITE_CONSTRAINT_PRIMARYKEY || dbErr.Code() == sqlitecodes.SQLITE_CONSTRAINT_UNIQUE) {
+			return errDashboardUserExists
+		}
 		return fmt.Errorf("create dashboard user: %w", err)
+	}
+	if initial {
+		rows, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if rows == 0 {
+			return errDashboardSetupComplete
+		}
 	}
 	return tx.Commit()
 }

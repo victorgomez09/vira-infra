@@ -44,6 +44,107 @@ func TestRoutedAppDeletionReturnsAcceptedWhileDraining(t *testing.T) {
 	}
 }
 
+func TestUpdateAppBuildAndMigrationConfiguration(t *testing.T) {
+	ctx := t.Context()
+	store := testSchedulerStore(t)
+	server := NewServer(store, "api-token", "join-token", schedulerSecrets(t))
+	server.RequireNodeTokens()
+	if err := server.SetBuildRegistry("registry.example.com"); err != nil {
+		t.Fatal(err)
+	}
+	input := scheduledAppInput()
+	input.Secrets = &[]models.SecretInput{{
+		SecretRef: models.SecretRef{Filename: "db", MountPath: "/run/db"}, Content: []byte("fixture"),
+	}}
+	app, err := server.apps.Create(ctx, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := server.Router()
+	call := func(method, path, body string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer api-token")
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req)
+		if rec.Code != want {
+			t.Fatalf("%s %s: got %d, want %d: %s", method, path, rec.Code, want, rec.Body.String())
+		}
+		return rec
+	}
+	path := "/api/v1/apps/" + app.ID
+	body := `{
+		"slug":"web","internal_port":80,
+		"cpu_millicores":750,"memory_bytes":67108864,"target_arch":"amd64",
+		"env_vars":{"MODE":"test"},"volumes":[{"name":"data","container_path":"/data"}],
+		"internal_name":"web-api","health_protocol":"tcp",
+		"build":{"repository":"https://example.com/repo.git","branch":"feature/api","path":"backend"},
+		"migration_command":["migrate","up"],
+		"autoscaling":{"min_replicas":1,"max_replicas":4,"target_cpu_percent":70,"target_memory_percent":80}
+	}`
+	call(http.MethodPut, path, body, http.StatusOK)
+	var updated models.App
+	response := call(http.MethodGet, path, "", http.StatusOK)
+	if err := json.Unmarshal(response.Body.Bytes(), &updated); err != nil {
+		t.Fatal(err)
+	}
+	if updated.ConfigVersion != app.ConfigVersion+1 || updated.Build == nil ||
+		updated.Build.Repository != "https://example.com/repo.git" || updated.Build.Branch != "feature/api" ||
+		updated.Build.Path != "backend" || !strings.HasPrefix(updated.Build.Image, "registry.example.com/vira/") ||
+		updated.TargetArch != "amd64" || updated.InternalName != "web-api" || updated.HealthProtocol != "tcp" ||
+		updated.CPUMillicores != 750 || updated.EnvVars["MODE"] != "test" ||
+		len(updated.Volumes) != 1 || updated.Volumes[0].ContainerPath != "/data" ||
+		len(updated.MigrationCommand) != 2 || updated.MigrationCommand[1] != "up" ||
+		updated.Autoscaling == nil || updated.Autoscaling.MaxReplicas != 4 || len(updated.Secrets) != 1 {
+		t.Fatalf("configuration not preserved: %+v", updated)
+	}
+	var migrationData []byte
+	err = store.db.QueryRowContext(ctx, `SELECT spec FROM job_runs WHERE kind='migration' AND app_id=? AND app_version=?`,
+		app.ID, updated.ConfigVersion).Scan(&migrationData)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var migration models.JobSpec
+	if err := json.Unmarshal(migrationData, &migration); err != nil || len(migration.Command) != 2 ||
+		migration.Image != updated.Image || migration.EnvVars["MODE"] != "test" || len(migration.Volumes) != 1 {
+		t.Fatalf("migration does not use updated configuration: %+v, %v", migration, err)
+	}
+	for _, invalid := range []string{
+		strings.Replace(body, `"path":"backend"`, `"path":"../outside"`, 1),
+		strings.Replace(body, `"branch":"feature/api"`, `"branch":"feature/api","revision":"0123456789012345678901234567890123456789"`, 1),
+		strings.Replace(body, `"path":"backend"`, `"path":"backend","image":"registry.example.com/project/api"`, 1),
+		strings.Replace(body, `"path":"backend"`, `"path":"backend","unknown":true`, 1),
+	} {
+		call(http.MethodPut, path, invalid, http.StatusBadRequest)
+	}
+	current, err := server.apps.Get(ctx, app.ID)
+	if err != nil || current.ConfigVersion != updated.ConfigVersion || current.Build == nil || current.Build.Path != "backend" {
+		t.Fatalf("invalid update changed the app: %+v, %v", current, err)
+	}
+	deployment := call(http.MethodPost, "/api/v1/deployments", `{"app_id":"`+app.ID+`","build":true}`, http.StatusAccepted)
+	var result struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(deployment.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	var manifestData []byte
+	if err := store.db.QueryRowContext(ctx, `SELECT manifest FROM builds WHERE build_id=?`, result.ID).Scan(&manifestData); err != nil {
+		t.Fatal(err)
+	}
+	var manifest deploymentManifest
+	if err := json.Unmarshal(manifestData, &manifest); err != nil || manifest.Source != *updated.Build {
+		t.Fatalf("deployment did not use updated build configuration: %+v, %v", manifest, err)
+	}
+	cleared := strings.Replace(body, `"build":{"repository":"https://example.com/repo.git","branch":"feature/api","path":"backend"}`, `"image":"nginx:1"`, 1)
+	cleared = strings.Replace(cleared, `"migration_command":["migrate","up"]`, `"migration_command":[]`, 1)
+	call(http.MethodPut, path, cleared, http.StatusOK)
+	current, err = server.apps.Get(ctx, app.ID)
+	if err != nil || current.Build != nil || len(current.MigrationCommand) != 0 || len(current.Secrets) != 1 {
+		t.Fatalf("optional fields could not be cleared: %+v, %v", current, err)
+	}
+}
+
 func TestIncrementalAppSecretsAreAtomicAndVersioned(t *testing.T) {
 	ctx := t.Context()
 	store := testSchedulerStore(t)

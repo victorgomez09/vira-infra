@@ -1,0 +1,15 @@
+meta {
+  name: Consultar despliegue
+  type: http
+  seq: 11
+}
+
+get {
+  url: {{api_url}}/api/v1/deployments/{{build_id}}
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

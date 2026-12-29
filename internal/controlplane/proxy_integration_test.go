@@ -103,6 +103,127 @@ func TestRealProxyIntegration(t *testing.T) {
 	})
 }
 
+func TestRealTraefikTCPUDP(t *testing.T) {
+	if os.Getenv("VIRA_PROXY_INTEGRATION") != "1" {
+		t.Skip("set VIRA_PROXY_INTEGRATION=1 to run isolated Docker proxy tests")
+	}
+	tcpBackend, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = tcpBackend.Close() })
+	go func() {
+		for {
+			conn, err := tcpBackend.Accept()
+			if err != nil {
+				return
+			}
+			go func() { defer conn.Close(); _, _ = io.Copy(conn, conn) }()
+		}
+	}()
+	udpBackend, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = udpBackend.Close() })
+	go func() {
+		data := make([]byte, 1024)
+		for {
+			n, address, err := udpBackend.ReadFrom(data)
+			if err != nil {
+				return
+			}
+			_, _ = udpBackend.WriteTo(data[:n], address)
+		}
+	}()
+	tcpPort := freeLoopbackPort(t)
+	udpPort := freeUDPPort(t)
+	apiPort := freeLoopbackPort(t)
+	var tcpNumber, udpNumber uint32
+	if _, err := fmt.Sscan(tcpPort, &tcpNumber); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fmt.Sscan(udpPort, &udpNumber); err != nil {
+		t.Fatal(err)
+	}
+	routes := []applicationRoute{
+		{id: "tcp", protocol: "tcp", publicPort: tcpNumber, backends: []routeBackend{{address: tcpBackend.Addr().String(), approve: true}}},
+		{id: "udp", protocol: "udp", publicPort: udpNumber, backends: []routeBackend{{address: udpBackend.LocalAddr().String(), approve: true}}},
+	}
+	token := strings.Repeat("x", 32)
+	p, err := NewProxyController(nil, ProxyConfig{Provider: "traefik", APIURL: "http://127.0.0.1:" + apiPort,
+		ProviderToken: token, CertificateResolver: "test", EntryPoint: "websecure"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.traefik, err = p.traefikConfig(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider := httptest.NewServer(http.HandlerFunc(p.TraefikHandler))
+	defer provider.Close()
+	id := startProxyContainer(t, "--network", "host", "traefik:v3.7",
+		"--entrypoints."+l4EntryPoint(routes[0])+".address=127.0.0.1:"+tcpPort,
+		"--entrypoints."+l4EntryPoint(routes[1])+".address=127.0.0.1:"+udpPort+"/udp",
+		"--entrypoints.traefik.address=127.0.0.1:"+apiPort,
+		"--api.insecure=true", "--providers.http.endpoint="+provider.URL,
+		"--providers.http.pollinterval=1s", "--providers.http.headers.Authorization=Bearer "+token)
+	waitProxy(t, id, func() error { return p.verifyTraefik(t.Context(), routes) })
+	for _, test := range []struct{ network, port string }{{"tcp", tcpPort}, {"udp", udpPort}} {
+		conn, err := net.DialTimeout(test.network, net.JoinHostPort("127.0.0.1", test.port), time.Second)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := conn.Write([]byte("vira")); err != nil {
+			t.Fatal(err)
+		}
+		reply := make([]byte, 4)
+		if _, err := io.ReadFull(conn, reply); err != nil || string(reply) != "vira" {
+			t.Fatalf("%s forwarding: %q, %v", test.network, reply, err)
+		}
+		_ = conn.Close()
+	}
+	for i := range routes {
+		routes[i].backends = nil
+		routes[i].draining = []routeDrain{{placement: "p", node: "n"}}
+	}
+	data, err := p.traefikConfig(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.traefik = data
+	p.mu.Unlock()
+	waitProxy(t, id, func() error { return p.verifyTraefik(t.Context(), routes) })
+	for i := range routes {
+		routes[i].deleting = true
+	}
+	data, err = p.traefikConfig(routes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	p.traefik = data
+	p.mu.Unlock()
+	waitProxy(t, id, func() error { return p.verifyTraefik(t.Context(), routes) })
+}
+
+func freeUDPPort(t *testing.T) string {
+	t.Helper()
+	conn, err := net.ListenPacket("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := fmt.Sprint(conn.LocalAddr().(*net.UDPAddr).Port)
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
 func freeLoopbackPort(t *testing.T) string {
 	t.Helper()
 	l, err := net.Listen("tcp", "127.0.0.1:0")

@@ -30,6 +30,8 @@ type routeBackend struct {
 
 type applicationRoute struct {
 	id, domain  string
+	protocol    string
+	publicPort  uint32
 	backends    []routeBackend
 	draining    []routeDrain
 	withdrawals []routeBackend
@@ -67,7 +69,7 @@ func readRoutes(ctx context.Context, db repository.Reader, now time.Time) ([]app
 		       EXISTS(SELECT 1 FROM route_deletions d WHERE d.app_id=a.app_id)
 		FROM apps a LEFT JOIN placements p ON p.managed_app_id=a.app_id
 		LEFT JOIN nodes n ON n.node_id=p.node_id
-		WHERE COALESCE(json_extract(a.config, '$.domain'),'') <> ''
+		WHERE COALESCE(json_extract(a.config, '$.domain'),'') <> '' OR COALESCE(json_extract(a.config, '$.public_port'),0) <> 0
 		ORDER BY a.app_id, p.placement_id`)
 	if err != nil {
 		return nil, err
@@ -90,10 +92,15 @@ func readRoutes(ctx context.Context, db repository.Reader, now time.Time) ([]app
 			if err := json.Unmarshal(config, &cfg); err != nil {
 				return nil, fmt.Errorf("decode route for %s: %w", id, err)
 			}
-			if !services.ValidDomain(cfg.Domain) {
+			if !services.ValidTransport(cfg.TransportProtocol, cfg.InternalPort, cfg.HealthPort, cfg.PublicPort, cfg.Domain) ||
+				(cfg.Domain != "" && !services.ValidDomain(cfg.Domain)) {
 				return nil, fmt.Errorf("invalid stored domain for app %s", id)
 			}
-			routes = append(routes, applicationRoute{id: id, domain: cfg.Domain, deleting: deleting})
+			protocol := cfg.TransportProtocol
+			if cfg.PublicPort != 0 && protocol == "" {
+				protocol = "tcp"
+			}
+			routes = append(routes, applicationRoute{id: id, domain: cfg.Domain, protocol: protocol, publicPort: cfg.PublicPort, deleting: deleting})
 		}
 		if draining.Valid && draining.Bool {
 			routes[len(routes)-1].draining = append(routes[len(routes)-1].draining, routeDrain{placement.String, node.String})
@@ -160,6 +167,8 @@ func (s *Store) approveRoutes(ctx context.Context, applied []applicationRoute, n
 		return fmt.Errorf("routes changed while proxy configuration was being applied")
 	}
 	wanted := make(map[string]routeBackend)
+	agentsChanged := false
+	placementsRemoved := false
 	for _, route := range current {
 		for _, b := range route.backends {
 			if b.approve {
@@ -202,6 +211,7 @@ func (s *Store) approveRoutes(ctx context.Context, applied []applicationRoute, n
 		if err := bumpNodes(ctx, tx, old.node); err != nil {
 			return err
 		}
+		agentsChanged = true
 	}
 	for _, b := range wanted {
 		if _, err := tx.ExecContext(ctx, `INSERT INTO route_approvals(placement_id,node_id,version,container_id,rejected,request_id) VALUES(?,?,?,?,?,?)`,
@@ -211,6 +221,7 @@ func (s *Store) approveRoutes(ctx context.Context, applied []applicationRoute, n
 		if err := bumpNodes(ctx, tx, b.node); err != nil {
 			return err
 		}
+		agentsChanged = true
 	}
 	for _, route := range current {
 		for _, drain := range route.draining {
@@ -224,12 +235,19 @@ func (s *Store) approveRoutes(ctx context.Context, applied []applicationRoute, n
 			if now.Sub(time.UnixMilli(started)) < routeDrainDelay {
 				continue
 			}
-			if _, err := tx.ExecContext(ctx, `DELETE FROM placements WHERE placement_id=? AND route_draining=1`, drain.placement); err != nil {
+			result, err := tx.ExecContext(ctx, `DELETE FROM placements WHERE placement_id=? AND route_draining=1`, drain.placement)
+			if err != nil {
 				return err
 			}
+			removed, err := result.RowsAffected()
+			if err != nil {
+				return err
+			}
+			placementsRemoved = placementsRemoved || removed != 0
 			if err := bumpNodes(ctx, tx, drain.node); err != nil {
 				return err
 			}
+			agentsChanged = true
 		}
 		if route.deleting {
 			var remaining bool
@@ -243,5 +261,14 @@ func (s *Store) approveRoutes(ctx context.Context, applied []applicationRoute, n
 			}
 		}
 	}
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if placementsRemoved {
+		s.notifyScheduler()
+	}
+	if agentsChanged {
+		s.notifyAgents()
+	}
+	return nil
 }

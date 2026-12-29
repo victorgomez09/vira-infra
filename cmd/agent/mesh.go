@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/victorgomez09/vira-infra/internal/agent/discovery"
 	"github.com/victorgomez09/vira-infra/internal/agent/mesh"
 	"github.com/victorgomez09/vira-infra/internal/agent/reconciler"
 	"github.com/victorgomez09/vira-infra/internal/agent/runtime"
@@ -25,6 +26,7 @@ type managedMesh struct {
 	manager *mesh.Manager
 	request *pb.MeshRegistration
 	state   *pb.MeshState
+	dns     *discovery.Resolver
 }
 
 func startManagedMesh(ctx context.Context, address, nodeID, token, endpointIP, dataDir string, port int,
@@ -147,6 +149,11 @@ func (m *managedMesh) watch(ctx context.Context, stop context.CancelFunc) {
 			log.Printf("restore mesh forwarding: %v; stopping agent", err)
 			stop()
 			return
+		}
+		if m.dns != nil && state.ServiceCatalog {
+			if err := m.dns.Update(state.Services); err != nil {
+				log.Printf("invalid internal DNS catalog: %v", err)
+			}
 		}
 		m.state = state
 	}

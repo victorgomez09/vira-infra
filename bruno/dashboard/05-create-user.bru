@@ -1,0 +1,24 @@
+meta {
+  name: Crear usuario
+  type: http
+  seq: 5
+}
+
+post {
+  url: {{dashboard_url}}/api/users
+  body: json
+  auth: none
+}
+
+headers {
+  Origin: {{dashboard_url}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "username": "{{new_user}}",
+    "password": "{{new_password}}",
+    "role": "viewer"
+  }
+}

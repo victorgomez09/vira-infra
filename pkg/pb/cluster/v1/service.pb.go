@@ -25,33 +25,58 @@ var File_cluster_v1_service_proto protoreflect.FileDescriptor
 const file_cluster_v1_service_proto_rawDesc = "" +
 	"\n" +
 	"\x18cluster/v1/service.proto\x12\n" +
-	"cluster.v1\x1a\x16cluster/v1/agent.proto\x1a\x16cluster/v1/proxy.proto2\xe9\x01\n" +
+	"cluster.v1\x1a\x16cluster/v1/agent.proto\x1a\x16cluster/v1/proxy.proto\x1a\x16cluster/v1/build.proto\x1a\x14cluster/v1/job.proto2\xba\x04\n" +
 	"\x0eClusterControl\x12B\n" +
 	"\vRefreshMesh\x12\x1c.cluster.v1.MeshRegistration\x1a\x15.cluster.v1.MeshState\x12H\n" +
 	"\n" +
 	"StreamSync\x12\x1a.cluster.v1.AgentToControl\x1a\x1a.cluster.v1.ControlToAgent(\x010\x01\x12I\n" +
-	"\vWatchRoutes\x12\x1a.cluster.v1.ProxyHandshake\x1a\x1c.cluster.v1.RouteTableUpdate0\x01B@Z>github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1b\x06proto3"
+	"\vWatchRoutes\x12\x1a.cluster.v1.ProxyHandshake\x1a\x1c.cluster.v1.RouteTableUpdate0\x01\x12F\n" +
+	"\tPollBuild\x12\x1c.cluster.v1.PollBuildRequest\x1a\x1b.cluster.v1.BuildAssignment\x12A\n" +
+	"\n" +
+	"RenewBuild\x12\x1d.cluster.v1.BuildLeaseRequest\x1a\x14.cluster.v1.BuildAck\x12C\n" +
+	"\vFinishBuild\x12\x1e.cluster.v1.FinishBuildRequest\x1a\x14.cluster.v1.BuildAck\x12@\n" +
+	"\aPollJob\x12\x1a.cluster.v1.PollJobRequest\x1a\x19.cluster.v1.JobAssignment\x12=\n" +
+	"\tReportJob\x12\x1c.cluster.v1.ReportJobRequest\x1a\x12.cluster.v1.JobAckB@Z>github.com/victorgomez09/vira-infra/proto/cluster/v1;clusterv1b\x06proto3"
 
 var file_cluster_v1_service_proto_goTypes = []any{
-	(*MeshRegistration)(nil), // 0: cluster.v1.MeshRegistration
-	(*AgentToControl)(nil),   // 1: cluster.v1.AgentToControl
-	(*ProxyHandshake)(nil),   // 2: cluster.v1.ProxyHandshake
-	(*MeshState)(nil),        // 3: cluster.v1.MeshState
-	(*ControlToAgent)(nil),   // 4: cluster.v1.ControlToAgent
-	(*RouteTableUpdate)(nil), // 5: cluster.v1.RouteTableUpdate
+	(*MeshRegistration)(nil),   // 0: cluster.v1.MeshRegistration
+	(*AgentToControl)(nil),     // 1: cluster.v1.AgentToControl
+	(*ProxyHandshake)(nil),     // 2: cluster.v1.ProxyHandshake
+	(*PollBuildRequest)(nil),   // 3: cluster.v1.PollBuildRequest
+	(*BuildLeaseRequest)(nil),  // 4: cluster.v1.BuildLeaseRequest
+	(*FinishBuildRequest)(nil), // 5: cluster.v1.FinishBuildRequest
+	(*PollJobRequest)(nil),     // 6: cluster.v1.PollJobRequest
+	(*ReportJobRequest)(nil),   // 7: cluster.v1.ReportJobRequest
+	(*MeshState)(nil),          // 8: cluster.v1.MeshState
+	(*ControlToAgent)(nil),     // 9: cluster.v1.ControlToAgent
+	(*RouteTableUpdate)(nil),   // 10: cluster.v1.RouteTableUpdate
+	(*BuildAssignment)(nil),    // 11: cluster.v1.BuildAssignment
+	(*BuildAck)(nil),           // 12: cluster.v1.BuildAck
+	(*JobAssignment)(nil),      // 13: cluster.v1.JobAssignment
+	(*JobAck)(nil),             // 14: cluster.v1.JobAck
 }
 var file_cluster_v1_service_proto_depIdxs = []int32{
-	0, // 0: cluster.v1.ClusterControl.RefreshMesh:input_type -> cluster.v1.MeshRegistration
-	1, // 1: cluster.v1.ClusterControl.StreamSync:input_type -> cluster.v1.AgentToControl
-	2, // 2: cluster.v1.ClusterControl.WatchRoutes:input_type -> cluster.v1.ProxyHandshake
-	3, // 3: cluster.v1.ClusterControl.RefreshMesh:output_type -> cluster.v1.MeshState
-	4, // 4: cluster.v1.ClusterControl.StreamSync:output_type -> cluster.v1.ControlToAgent
-	5, // 5: cluster.v1.ClusterControl.WatchRoutes:output_type -> cluster.v1.RouteTableUpdate
-	3, // [3:6] is the sub-list for method output_type
-	0, // [0:3] is the sub-list for method input_type
-	0, // [0:0] is the sub-list for extension type_name
-	0, // [0:0] is the sub-list for extension extendee
-	0, // [0:0] is the sub-list for field type_name
+	0,  // 0: cluster.v1.ClusterControl.RefreshMesh:input_type -> cluster.v1.MeshRegistration
+	1,  // 1: cluster.v1.ClusterControl.StreamSync:input_type -> cluster.v1.AgentToControl
+	2,  // 2: cluster.v1.ClusterControl.WatchRoutes:input_type -> cluster.v1.ProxyHandshake
+	3,  // 3: cluster.v1.ClusterControl.PollBuild:input_type -> cluster.v1.PollBuildRequest
+	4,  // 4: cluster.v1.ClusterControl.RenewBuild:input_type -> cluster.v1.BuildLeaseRequest
+	5,  // 5: cluster.v1.ClusterControl.FinishBuild:input_type -> cluster.v1.FinishBuildRequest
+	6,  // 6: cluster.v1.ClusterControl.PollJob:input_type -> cluster.v1.PollJobRequest
+	7,  // 7: cluster.v1.ClusterControl.ReportJob:input_type -> cluster.v1.ReportJobRequest
+	8,  // 8: cluster.v1.ClusterControl.RefreshMesh:output_type -> cluster.v1.MeshState
+	9,  // 9: cluster.v1.ClusterControl.StreamSync:output_type -> cluster.v1.ControlToAgent
+	10, // 10: cluster.v1.ClusterControl.WatchRoutes:output_type -> cluster.v1.RouteTableUpdate
+	11, // 11: cluster.v1.ClusterControl.PollBuild:output_type -> cluster.v1.BuildAssignment
+	12, // 12: cluster.v1.ClusterControl.RenewBuild:output_type -> cluster.v1.BuildAck
+	12, // 13: cluster.v1.ClusterControl.FinishBuild:output_type -> cluster.v1.BuildAck
+	13, // 14: cluster.v1.ClusterControl.PollJob:output_type -> cluster.v1.JobAssignment
+	14, // 15: cluster.v1.ClusterControl.ReportJob:output_type -> cluster.v1.JobAck
+	8,  // [8:16] is the sub-list for method output_type
+	0,  // [0:8] is the sub-list for method input_type
+	0,  // [0:0] is the sub-list for extension type_name
+	0,  // [0:0] is the sub-list for extension extendee
+	0,  // [0:0] is the sub-list for field type_name
 }
 
 func init() { file_cluster_v1_service_proto_init() }
@@ -61,6 +86,8 @@ func file_cluster_v1_service_proto_init() {
 	}
 	file_cluster_v1_agent_proto_init()
 	file_cluster_v1_proxy_proto_init()
+	file_cluster_v1_build_proto_init()
+	file_cluster_v1_job_proto_init()
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{

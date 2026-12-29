@@ -19,7 +19,7 @@ import (
 
 const (
 	scheduleInterval  = 5 * time.Second
-	failoverAfter     = 60 * time.Second
+	failoverAfter     = repository.JobNodeLostAfter
 	scaleUpCooldown   = 60 * time.Second
 	scaleDownCooldown = 180 * time.Second
 )
@@ -30,6 +30,11 @@ type schedulerNode struct {
 	lastSeen       time.Time
 	fencing        bool
 	routeSupport   bool
+	tcpHealth      bool
+	l4Services     bool
+	jobs           bool
+	imagePull      bool
+	jobBusy        bool
 	metrics        pb.NodeMetrics
 	hasMetrics     bool
 	reservedCPU    uint64
@@ -52,8 +57,13 @@ type scheduledReplica struct {
 }
 
 type Scheduler struct {
-	store   *Store
-	secrets SecretService
+	store         *Store
+	secrets       SecretService
+	allowUnfenced bool
+}
+
+func (s *Scheduler) AllowUnfencedNodes(allow bool) {
+	s.allowUnfenced = allow
 }
 
 func NewScheduler(store *Store, secrets SecretService) *Scheduler {
@@ -64,12 +74,25 @@ func (s *Scheduler) Run(ctx context.Context) {
 	ticker := time.NewTicker(scheduleInterval)
 	defer ticker.Stop()
 	for {
+		if err := s.resetCronCursors(ctx, time.Now()); err == nil {
+			break
+		} else if ctx.Err() == nil {
+			log.Printf("reset cron cursors: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+	for {
 		if err := s.reconcile(ctx, time.Now()); err != nil && ctx.Err() == nil {
 			log.Printf("scheduler reconciliation failed: %v", err)
 		}
 		select {
 		case <-ctx.Done():
 			return
+		case <-s.store.reconcileCh:
 		case <-ticker.C:
 		}
 	}
@@ -81,6 +104,16 @@ func (s *Scheduler) reconcile(ctx context.Context, now time.Time) error {
 		return err
 	}
 	defer tx.Rollback()
+	var before int64
+	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&before); err != nil {
+		return err
+	}
+	if err := repository.MarkLostJobsUncertain(ctx, tx, now.Add(-failoverAfter), now); err != nil {
+		return err
+	}
+	if err := enqueueDueCronJobs(ctx, tx, now); err != nil {
+		return err
+	}
 	apps, err := repository.ReadApps(ctx, tx, "")
 	if err != nil {
 		return err
@@ -93,19 +126,35 @@ func (s *Scheduler) reconcile(ctx context.Context, now time.Time) error {
 	if err != nil {
 		return err
 	}
+	if err := reserveJobResources(ctx, tx, nodes); err != nil {
+		return err
+	}
 	for _, app := range apps {
-		if app.Autoscaling == nil || app.Deleting {
+		if app.Autoscaling == nil || app.Deleting || app.Image == "" {
 			continue
 		}
 		if err := s.reconcileApp(ctx, tx, app, nodes, replicas[app.ID], now); err != nil {
 			return fmt.Errorf("schedule app %s: %w", app.ID, err)
 		}
 	}
-	return tx.Commit()
+	if err := s.assignQueuedJobs(ctx, tx, nodes, now); err != nil {
+		return err
+	}
+	var after int64
+	if err := tx.QueryRowContext(ctx, `SELECT total_changes()`).Scan(&after); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	if after != before {
+		s.store.notifyAgents()
+	}
+	return nil
 }
 
 func readSchedulerNodes(ctx context.Context, tx *sql.Tx) (map[string]*schedulerNode, error) {
-	rows, err := tx.QueryContext(ctx, `SELECT node_id, arch, last_heartbeat, self_fencing, route_coordination, metrics FROM nodes ORDER BY node_id`)
+	rows, err := tx.QueryContext(ctx, `SELECT node_id, arch, last_heartbeat, self_fencing, route_coordination, tcp_health, l4_services, jobs, image_pull, metrics FROM nodes ORDER BY node_id`)
 	if err != nil {
 		return nil, err
 	}
@@ -115,7 +164,7 @@ func readSchedulerNodes(ctx context.Context, tx *sql.Tx) (map[string]*schedulerN
 		n := &schedulerNode{}
 		var last int64
 		var metrics []byte
-		if err := rows.Scan(&n.id, &n.arch, &last, &n.fencing, &n.routeSupport, &metrics); err != nil {
+		if err := rows.Scan(&n.id, &n.arch, &last, &n.fencing, &n.routeSupport, &n.tcpHealth, &n.l4Services, &n.jobs, &n.imagePull, &metrics); err != nil {
 			return nil, err
 		}
 		n.lastSeen = time.UnixMilli(last)
@@ -205,16 +254,24 @@ func readSchedulerReplicas(ctx context.Context, tx *sql.Tx, nodes map[string]*sc
 func (s *Scheduler) reconcileApp(ctx context.Context, tx *sql.Tx, app models.App, nodes map[string]*schedulerNode, replicas []scheduledReplica, now time.Time) error {
 	policy := app.Autoscaling
 	desired := policy.DesiredReplicas
+	var migrationBlocked bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM job_runs
+		WHERE kind='migration' AND app_id=? AND app_version<=? AND status<>'succeeded')`,
+		app.ID, app.ConfigVersion).Scan(&migrationBlocked); err != nil {
+		return err
+	}
 	var lastScale int64
 	if err := tx.QueryRowContext(ctx, `SELECT last_scale_at FROM app_scheduling WHERE app_id=?`, app.ID).Scan(&lastScale); err != nil {
 		return err
 	}
-	if next, ok := autoscaleCount(app, replicas, nodes, now, time.UnixMilli(lastScale)); ok && next != desired {
-		if _, err := tx.ExecContext(ctx, `UPDATE app_scheduling SET desired_replicas=?, last_scale_at=? WHERE app_id=?`,
-			next, now.UnixMilli(), app.ID); err != nil {
-			return err
+	if app.Autoscaling.IsEnabled() {
+		if next, ok := autoscaleCount(app, replicas, nodes, now, time.UnixMilli(lastScale)); ok && next != desired {
+			if _, err := tx.ExecContext(ctx, `UPDATE app_scheduling SET desired_replicas=?, last_scale_at=? WHERE app_id=?`,
+				next, now.UnixMilli(), app.ID); err != nil {
+				return err
+			}
+			desired = next
 		}
-		desired = next
 	}
 
 	for i := range replicas {
@@ -265,7 +322,7 @@ func (s *Scheduler) reconcileApp(ctx context.Context, tx *sql.Tx, app models.App
 		p.draining = false
 		active++
 	}
-	for active < desired {
+	for active < desired && !migrationBlocked {
 		target := s.selectNode(app, nodes, replicas, now)
 		if target == nil {
 			break
@@ -290,7 +347,7 @@ func (s *Scheduler) reconcileApp(ctx context.Context, tx *sql.Tx, app models.App
 			index--
 		}
 		p := replicas[index]
-		if app.Domain != "" {
+		if app.Routed() {
 			if _, err := tx.ExecContext(ctx, `UPDATE placements SET route_draining=1 WHERE placement_id=?`, p.id); err != nil {
 				return err
 			}
@@ -310,6 +367,10 @@ func (s *Scheduler) reconcileApp(ctx context.Context, tx *sql.Tx, app models.App
 		replicas = append(replicas[:index], replicas[index+1:]...)
 		active--
 	}
+	if migrationBlocked {
+		log.Printf("scheduler: app %s (%s) v%d blocked by pending/failed/uncertain migration", app.Slug, app.ID, app.ConfigVersion)
+		return nil
+	}
 	return advanceRollout(ctx, tx, app, desired, nodes, replicas, now)
 }
 
@@ -319,9 +380,11 @@ func (s *Scheduler) selectNode(app models.App, nodes map[string]*schedulerNode, 
 		counts[p.node]++
 	}
 	candidates := make([]*schedulerNode, 0, len(nodes))
+	requiresPrivate := !s.allowUnfenced || len(app.Secrets) > 0 || app.Routed()
 	for _, n := range nodes {
 		private := s.secrets.HasNodeToken(n.id)
-		if !n.fencing || !private || (app.Domain != "" && !n.routeSupport) || !canFit(n, app, now) {
+		if (!n.fencing && (!s.allowUnfenced || app.Routed())) || (requiresPrivate && !private) || (app.Routed() && !n.routeSupport) ||
+			(app.HealthProtocol == "tcp" && !n.tcpHealth) || !canFit(n, app, now) {
 			continue
 		}
 		candidates = append(candidates, n)
@@ -343,21 +406,25 @@ func (s *Scheduler) selectNode(app models.App, nodes map[string]*schedulerNode, 
 }
 
 func autoscaleCount(app models.App, replicas []scheduledReplica, nodes map[string]*schedulerNode, now, lastScale time.Time) (int, bool) {
-	if len(replicas) == 0 || len(replicas) != app.Autoscaling.DesiredReplicas {
+	if !app.Autoscaling.IsEnabled() || app.CPUMillicores == 0 || app.MemoryBytes == 0 ||
+		app.Autoscaling.TargetCPUPercent <= 0 || app.Autoscaling.TargetMemoryPercent <= 0 ||
+		len(replicas) == 0 || len(replicas) != app.Autoscaling.DesiredReplicas {
 		return 0, false
 	}
-	total := 0.0
+	cpuTotal, memoryTotal := 0.0, 0.0
 	for _, p := range replicas {
 		n := nodes[p.node]
 		if p.draining || n == nil || now.Sub(n.lastSeen) > offlineAfter || p.status == nil ||
 			p.status.State != "running" || p.status.HealthStatus != "healthy" ||
-			p.status.ObservedConfigVersion != p.version || p.version != app.ConfigVersion || p.status.RolloutInProgress || !p.status.CpuSampleValid ||
+			p.status.ObservedConfigVersion != p.version || p.version != app.ConfigVersion || p.status.RolloutInProgress || !p.status.CpuSampleValid || !p.status.MemorySampleValid ||
 			math.IsNaN(float64(p.status.CpuPercent)) || math.IsInf(float64(p.status.CpuPercent), 0) || p.status.CpuPercent < 0 {
 			return 0, false
 		}
-		total += float64(p.status.CpuPercent) * 1000 / float64(app.CPUMillicores)
+		cpuTotal += float64(p.status.CpuPercent) * 1000 / float64(app.CPUMillicores)
+		memoryTotal += float64(p.status.MemoryBytes) * 100 / float64(app.MemoryBytes)
 	}
-	raw := math.Ceil(total / float64(app.Autoscaling.TargetCPUPercent))
+	raw := math.Ceil(max(cpuTotal/float64(app.Autoscaling.TargetCPUPercent),
+		memoryTotal/float64(app.Autoscaling.TargetMemoryPercent)))
 	next := app.Autoscaling.MaxReplicas
 	if raw < float64(next) {
 		next = max(app.Autoscaling.MinReplicas, int(raw))
@@ -370,34 +437,48 @@ func autoscaleCount(app models.App, replicas []scheduledReplica, nodes map[strin
 }
 
 func advanceRollout(ctx context.Context, tx *sql.Tx, app models.App, desired int, nodes map[string]*schedulerNode, replicas []scheduledReplica, now time.Time) error {
-	if len(replicas) != desired {
-		return nil
-	}
 	var next *scheduledReplica
+	var unhealthyNext *scheduledReplica
 	for i := range replicas {
 		p := &replicas[i]
+		if p.draining {
+			continue
+		}
 		n := nodes[p.node]
-		if n == nil || now.Sub(n.lastSeen) > offlineAfter || p.status == nil || p.status.State != "running" ||
-			p.status.HealthStatus != "healthy" || p.status.ObservedConfigVersion != p.version || p.status.RolloutInProgress {
+		online := n != nil && now.Sub(n.lastSeen) <= offlineAfter
+		ready := online && p.status != nil && p.status.State == "running" &&
+			p.status.HealthStatus == "healthy" && p.status.ObservedConfigVersion == p.version && !p.status.RolloutInProgress
+		if p.version == app.ConfigVersion {
+			if !ready {
+				return nil
+			}
+			if p.rollout {
+				if _, err := tx.ExecContext(ctx, `UPDATE placements SET rollout_from_version=NULL WHERE placement_id=?`, p.id); err != nil {
+					return err
+				}
+				n.reservedCPU -= p.oldCPU
+				n.reservedMemory -= p.oldMemory
+				p.rollout = false
+			}
+			continue
+		}
+		if p.status != nil && p.status.RolloutInProgress {
 			return nil
 		}
-		if p.rollout {
-			if _, err := tx.ExecContext(ctx, `UPDATE placements SET rollout_from_version=NULL WHERE placement_id=?`, p.id); err != nil {
-				return err
-			}
-			n.reservedCPU -= p.oldCPU
-			n.reservedMemory -= p.oldMemory
-			p.rollout = false
-		}
-		if p.version != app.ConfigVersion && next == nil {
+		if !ready && unhealthyNext == nil {
+			unhealthyNext = p
+		} else if next == nil {
 			next = p
 		}
+	}
+	if unhealthyNext != nil {
+		next = unhealthyNext
 	}
 	if next == nil {
 		return nil
 	}
 	node := nodes[next.node]
-	if !canFit(node, app, now) {
+	if node == nil || (app.PullImage && !node.imagePull) || !canFit(node, app, now) {
 		return nil
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE placements SET desired_version=?, rollout_from_version=? WHERE placement_id=?`,
@@ -411,6 +492,9 @@ func advanceRollout(ctx context.Context, tx *sql.Tx, app models.App, desired int
 
 func canFit(n *schedulerNode, app models.App, now time.Time) bool {
 	return n.hasMetrics && now.Sub(n.lastSeen) <= offlineAfter &&
+		(!app.PullImage || n.imagePull) &&
+		(!app.RequiresL4() || n.l4Services) &&
+		(app.HealthProtocol != "tcp" || n.tcpHealth) &&
 		(app.TargetArch == "" || n.arch == app.TargetArch) && n.metrics.TempCelsius <= 80 &&
 		n.metrics.CpuCores > 0 && uint64(n.metrics.CpuCores)*1000 >= n.reservedCPU &&
 		uint64(n.metrics.CpuCores)*1000-n.reservedCPU >= app.CPUMillicores &&

@@ -27,6 +27,14 @@ export interface Autoscaling {
   desired_replicas?: number;
 }
 
+export interface AppBuild {
+  repository: string;
+  image: string;
+  revision?: string;
+  branch?: string;
+  path?: string;
+}
+
 export interface AppInput {
   slug: string;
   image: string;
@@ -38,6 +46,9 @@ export interface AppInput {
   volumes?: AppVolume[];
   target_arch: string;
   domain: string;
+  build?: AppBuild;
+  pull_image?: boolean;
+  migration_command?: string[];
   replicas?: Replica[];
   autoscaling?: Autoscaling;
   secrets?: SecretInput[];

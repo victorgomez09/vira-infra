@@ -26,7 +26,8 @@
         "titleBar.activeBackground": "#215732",
         "titleBar.activeForeground": "#e7e7e7",
         "titleBar.inactiveBackground": "#21573299",
-        "titleBar.inactiveForeground": "#e7e7e799"
+        "titleBar.inactiveForeground": "#e7e7e799",
+        "modernActivityBarItem.activeForeground": "#e7e7e7"
     },
     "peacock.remoteColor": "#215732",
     "sqltools.connections": [
@@ -34,7 +35,7 @@
             "previewLimit": 50,
             "driver": "SQLite",
             "name": "infra",
-            "database": "crates/control-plane/storage/app/database.sqlite"
+            "database": "${workspaceFolder:vira-infra}/.vira-local/control-plane.db"
         }
     ],
     "sqltools.useNodeRuntime": true

@@ -25,12 +25,6 @@ import (
 )
 
 func main() {
-	if len(os.Args) > 1 {
-		if err := dashboardCommand(context.Background(), os.Args[1:]); err != nil {
-			log.Fatal(err)
-		}
-		return
-	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx); err != nil {
@@ -39,7 +33,7 @@ func main() {
 }
 
 func run(ctx context.Context) (err error) {
-	cfg, err := config.Load(".env")
+	cfg, err := config.LoadPreferred("control-plane.env", ".env")
 	if err != nil {
 		return err
 	}
@@ -48,6 +42,13 @@ func run(ctx context.Context) (err error) {
 	meshEnabled, err := strconv.ParseBool(cfg.MeshEnabled)
 	if err != nil {
 		return fmt.Errorf("invalid MESH_ENABLED: %w", err)
+	}
+	allowUnfenced, err := strconv.ParseBool(cfg.AllowUnfencedNodes)
+	if err != nil {
+		return fmt.Errorf("invalid ALLOW_UNFENCED_NODES: %w", err)
+	}
+	if allowUnfenced {
+		log.Print("WARNING: unfenced nodes may run duplicate replicas and corrupt shared data during partitions")
 	}
 	if meshEnabled && !manualTLS && !autoTLS {
 		return errors.New("MESH_ENABLED requires gRPC TLS")
@@ -95,6 +96,9 @@ func run(ctx context.Context) (err error) {
 		return fmt.Errorf("check SQLite secrets: %w", err)
 	}
 	server := controlplane.NewServer(store, apiToken, joinToken, secrets)
+	if err := server.SetBuildRegistry(cfg.BuildRegistry); err != nil {
+		return fmt.Errorf("configure build registry: %w", err)
+	}
 	server.SetSSHProbe(sshprobe.Config{IdentityFile: cfg.SSHIdentityFile, KnownHostsFile: cfg.SSHKnownHostsFile})
 	if meshEnabled {
 		if err := server.EnableMesh(ctx, store, cfg.MeshNodeCIDR, cfg.MeshContainerCIDR); err != nil {
@@ -115,7 +119,18 @@ func run(ctx context.Context) (err error) {
 	}()
 	go func() {
 		defer close(schedulerDone)
-		controlplane.NewScheduler(store, secrets).Run(schedulerCtx)
+		scheduler := controlplane.NewScheduler(store, secrets)
+		scheduler.AllowUnfencedNodes(allowUnfenced)
+		scheduler.Run(schedulerCtx)
+	}()
+	deploymentsDone := make(chan struct{})
+	defer func() {
+		stopScheduler()
+		<-deploymentsDone
+	}()
+	go func() {
+		defer close(deploymentsDone)
+		server.RunDeployments(schedulerCtx)
 	}()
 	if provider := cfg.RouteProxy; provider != "" {
 		proxy, err := controlplane.NewProxyController(store, controlplane.ProxyConfig{

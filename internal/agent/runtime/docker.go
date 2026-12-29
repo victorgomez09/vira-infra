@@ -4,16 +4,19 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
 	"net/netip"
 	"os"
+	"os/exec"
 	"slices"
 	"strconv"
 	"sync"
 	"time"
 
+	"github.com/distribution/reference"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
@@ -21,6 +24,9 @@ import (
 	"github.com/victorgomez09/vira-infra/internal/agent/secrets"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 )
+
+// ErrCPUSamplePending indicates that a container has only one CPU stats sample so far.
+var ErrCPUSamplePending = errors.New("CPU usage requires a previous sample")
 
 const portWaitTimeout = 15 * time.Second
 
@@ -39,13 +45,16 @@ type DockerRuntime struct {
 	cpuMu             sync.Mutex
 	cpuSamples        map[string]container.CPUStats
 	meshIP            netip.Addr
+	meshGateway       netip.Addr
+	internalDNS       netip.Addr
 	sharedStorageRoot string
+	allowLocalStorage bool
 }
 
 const meshNetworkName = "vira-mesh"
 
 func NewDockerRuntime() (*DockerRuntime, error) {
-	cli, err := client.New()
+	cli, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -59,15 +68,39 @@ func NewDockerRuntime() (*DockerRuntime, error) {
 	if sharedStorageRoot == "" {
 		sharedStorageRoot = "/var/lib/paas/shared-storage"
 	}
-	return &DockerRuntime{cli: cli, sharedStorageRoot: sharedStorageRoot}, nil
+	allowLocalStorage := false
+	if raw := os.Getenv("ALLOW_LOCAL_SHARED_STORAGE"); raw != "" {
+		var err error
+		allowLocalStorage, err = strconv.ParseBool(raw)
+		if err != nil {
+			return nil, fmt.Errorf("invalid ALLOW_LOCAL_SHARED_STORAGE: %w", err)
+		}
+	}
+	return &DockerRuntime{cli: cli, sharedStorageRoot: sharedStorageRoot, allowLocalStorage: allowLocalStorage}, nil
 }
 
 func (d *DockerRuntime) EnsureImage(ctx context.Context, imageRef string) error {
 	if _, err := d.cli.ImageInspect(ctx, imageRef); err == nil {
-		fmt.Println("Imagen ya existe, ignorando descarga")
 		return nil
 	}
+	return d.PullImage(ctx, imageRef)
+}
 
+func (d *DockerRuntime) PullImage(ctx context.Context, imageRef string) error {
+	if registry := os.Getenv("PRIVATE_REGISTRY"); registry != "" {
+		named, err := reference.ParseNormalizedNamed(imageRef)
+		if err != nil {
+			return fmt.Errorf("parse image reference: %w", err)
+		}
+		if reference.Domain(named) == registry {
+			cmd := exec.CommandContext(ctx, "docker", "pull", imageRef)
+			cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
+			if err := cmd.Run(); err != nil {
+				return fmt.Errorf("pull private image: %w", err)
+			}
+			return nil
+		}
+	}
 	reader, err := d.cli.ImagePull(ctx, imageRef, client.ImagePullOptions{})
 	if err != nil {
 		return err
@@ -112,7 +145,19 @@ func (d *DockerRuntime) ListManaged(ctx context.Context) ([]ManagedContainer, er
 	for _, c := range containerList.Items {
 		if c.Labels["paas.managed"] == "true" {
 			hostPort := uint32(0)
-			if len(c.Ports) > 0 {
+			if raw := c.Labels["paas.service.port"]; raw != "" {
+				port, err := strconv.ParseUint(raw, 10, 16)
+				protocol := c.Labels["paas.service.protocol"]
+				if err != nil || port == 0 || (protocol != "tcp" && protocol != "udp") {
+					return nil, fmt.Errorf("container %s has invalid service port labels", c.ID)
+				}
+				for _, binding := range c.Ports {
+					if uint64(binding.PrivatePort) == port && binding.Type == protocol && binding.PublicPort != 0 {
+						hostPort = uint32(binding.PublicPort)
+						break
+					}
+				}
+			} else if len(c.Ports) > 0 {
 				hostPort = uint32(c.Ports[0].PublicPort)
 			}
 			configVersion, _ := strconv.Atoi(c.Labels["paas.config.version"])
@@ -164,7 +209,19 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 		"paas.config.version": strconv.Itoa(int(placement.Spec.ConfigVersion)),
 	}
 
-	containerPort, err := network.ParsePort(strconv.Itoa(int(placement.Spec.InternalPort)) + "/tcp")
+	protocol := placement.Spec.TransportProtocol
+	if protocol == "" {
+		protocol = "tcp"
+	}
+	if protocol != "tcp" && protocol != "udp" {
+		return "", 0, fmt.Errorf("unsupported transport protocol %q", protocol)
+	}
+	if (protocol == "udp" || placement.Spec.HealthPort != 0 || (placement.Spec.RouteManaged && placement.Spec.TransportProtocol != "")) && !d.meshIP.IsValid() {
+		return "", 0, errors.New("L4 services require a managed mesh")
+	}
+	labels["paas.service.port"] = strconv.FormatUint(uint64(placement.Spec.InternalPort), 10)
+	labels["paas.service.protocol"] = protocol
+	containerPort, err := network.ParsePort(strconv.Itoa(int(placement.Spec.InternalPort)) + "/" + protocol)
 	if err != nil {
 		return "", 0, err
 	}
@@ -202,7 +259,7 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 		PortBindings: network.PortMap{
 			containerPort: []network.PortBinding{
 				{
-					HostIP:   netip.IPv4Unspecified(),
+					HostIP:   netip.MustParseAddr("127.0.0.1"),
 					HostPort: "0",
 				},
 			},
@@ -219,9 +276,15 @@ func (d *DockerRuntime) RunContainer(ctx context.Context, placement *pb.Placemen
 			},
 		},
 	}
+	if !d.meshIP.IsValid() && placement.Spec.RouteManaged {
+		containerConfig.PortBindings[containerPort][0].HostIP = netip.IPv4Unspecified()
+	}
 	if d.meshIP.IsValid() {
 		containerConfig.NetworkMode = container.NetworkMode(meshNetworkName)
 		containerConfig.PortBindings[containerPort][0].HostIP = d.meshIP
+		if d.internalDNS.IsValid() {
+			containerConfig.DNS = []netip.Addr{d.internalDNS}
+		}
 	}
 
 	env := make([]string, 0, len(placement.Spec.EnvVars))
@@ -307,6 +370,9 @@ func (d *DockerRuntime) StopAndRemoveContainer(ctx context.Context, containerID 
 	if err := d.StopContainer(ctx, containerID); err != nil {
 		return err
 	}
+	d.cpuMu.Lock()
+	delete(d.cpuSamples, containerID)
+	d.cpuMu.Unlock()
 	_, err := d.cli.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{})
 	return err
 }
@@ -318,9 +384,24 @@ func (d *DockerRuntime) GetContainerStats(ctx context.Context, containerID strin
 	}
 	defer stats.Body.Close()
 
-	var v container.StatsResponse
-	if err := json.NewDecoder(stats.Body).Decode(&v); err != nil {
+	var raw json.RawMessage
+	if err := json.NewDecoder(stats.Body).Decode(&raw); err != nil {
 		return 0, 0, 0, err
+	}
+	var v container.StatsResponse
+	if err := json.Unmarshal(raw, &v); err != nil {
+		return 0, 0, 0, err
+	}
+	var fields struct {
+		Memory struct {
+			Usage *uint64 `json:"usage"`
+		} `json:"memory_stats"`
+	}
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		return 0, 0, 0, err
+	}
+	if fields.Memory.Usage == nil {
+		return 0, 0, 0, errors.New("Docker memory sample is missing usage")
 	}
 
 	d.cpuMu.Lock()
@@ -330,11 +411,23 @@ func (d *DockerRuntime) GetContainerStats(ctx context.Context, containerID strin
 	}
 	previous, found := d.cpuSamples[containerID]
 	d.cpuSamples[containerID] = v.CPUStats
+	memoryUsage = memoryWorkingSet(v.MemoryStats)
 	if !found {
-		return 0, v.MemoryStats.Usage, v.MemoryStats.Limit, fmt.Errorf("CPU usage requires a previous sample")
+		return 0, memoryUsage, v.MemoryStats.Limit, ErrCPUSamplePending
 	}
 	cpuPercent, err = cpuUsagePercent(previous, v.CPUStats)
-	return cpuPercent, v.MemoryStats.Usage, v.MemoryStats.Limit, err
+	return cpuPercent, memoryUsage, v.MemoryStats.Limit, err
+}
+
+func memoryWorkingSet(stats container.MemoryStats) uint64 {
+	inactive, ok := stats.Stats["total_inactive_file"]
+	if !ok {
+		inactive = stats.Stats["inactive_file"]
+	}
+	if inactive >= stats.Usage {
+		return 0
+	}
+	return stats.Usage - inactive
 }
 
 func cpuUsagePercent(previous, current container.CPUStats) (float64, error) {

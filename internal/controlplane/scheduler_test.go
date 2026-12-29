@@ -253,16 +253,16 @@ func TestSchedulerRequiresCompatibleFencedNodesWithCapacity(t *testing.T) {
 func TestAutoscaleCapsExtremelyHighValidCPU(t *testing.T) {
 	now := time.Now()
 	app := models.App{
-		AppConfig: models.AppConfig{CPUMillicores: 500},
+		AppConfig: models.AppConfig{CPUMillicores: 500, MemoryBytes: 64 << 20},
 		Autoscaling: &models.Autoscaling{
-			MinReplicas: 1, MaxReplicas: 5, DesiredReplicas: 1, TargetCPUPercent: 50,
+			MinReplicas: 1, MaxReplicas: 5, DesiredReplicas: 1, TargetCPUPercent: 50, TargetMemoryPercent: 80,
 		},
 		ConfigVersion: 1,
 	}
 	replicas := []scheduledReplica{{
 		node: "node-1", version: 1,
 		status: &pb.PlacementStatus{State: "running", HealthStatus: "healthy",
-			ObservedConfigVersion: 1, CpuSampleValid: true, CpuPercent: math.MaxFloat32},
+			ObservedConfigVersion: 1, CpuSampleValid: true, CpuPercent: math.MaxFloat32, MemorySampleValid: true},
 	}}
 	nodes := map[string]*schedulerNode{"node-1": {lastSeen: now}}
 	if got, ok := autoscaleCount(app, replicas, nodes, now, time.Time{}); !ok || got != 5 {
@@ -308,7 +308,7 @@ func registerSchedulerNode(t *testing.T, ctx context.Context, store *Store, id s
 func scheduledAppInput() appInput {
 	return appInput{
 		AppConfig:   models.AppConfig{Slug: "web", Image: "nginx:1", InternalPort: 80, CPUMillicores: 500, MemoryBytes: 64 << 20},
-		Autoscaling: &models.Autoscaling{MinReplicas: 2, MaxReplicas: 3, TargetCPUPercent: 50},
+		Autoscaling: &models.Autoscaling{MinReplicas: 2, MaxReplicas: 3, TargetCPUPercent: 50, TargetMemoryPercent: 80},
 	}
 }
 
@@ -373,7 +373,7 @@ func reportScheduled(t *testing.T, ctx context.Context, store *Store, p schedule
 	}
 	observed = append(observed, &pb.Placement{PlacementId: p.id, Status: &pb.PlacementStatus{
 		State: "running", HealthStatus: "healthy", ObservedConfigVersion: p.version,
-		CpuPercent: cpu, CpuSampleValid: valid, RolloutInProgress: rollout,
+		CpuPercent: cpu, CpuSampleValid: valid, MemorySampleValid: valid, RolloutInProgress: rollout,
 	}})
 	err = store.Heartbeat(ctx, p.node, &pb.Heartbeat{
 		Metrics:    &pb.NodeMetrics{CpuCores: 4, RamTotalMb: 4096, RamFreeMb: 3000},

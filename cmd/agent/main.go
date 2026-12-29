@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/netip"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	goruntime "runtime"
@@ -16,12 +18,15 @@ import (
 	"time"
 	"uuid"
 
+	"github.com/victorgomez09/vira-infra/internal/agent/discovery"
+	"github.com/victorgomez09/vira-infra/internal/agent/gluster"
 	"github.com/victorgomez09/vira-infra/internal/agent/health"
 	"github.com/victorgomez09/vira-infra/internal/agent/mesh"
 	"github.com/victorgomez09/vira-infra/internal/agent/reconciler"
 	"github.com/victorgomez09/vira-infra/internal/agent/runtime"
 	"github.com/victorgomez09/vira-infra/internal/agent/secrets"
 	"github.com/victorgomez09/vira-infra/internal/agent/telemetry"
+	"github.com/victorgomez09/vira-infra/internal/envfile"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -39,12 +44,20 @@ const (
 )
 
 func main() {
-	addr, token, wgIP := os.Getenv("CONTROL_PLANE_ADDR"), os.Getenv("JOIN_TOKEN"), os.Getenv("WG_IP")
+	values, _, err := envfile.Read("agent.env")
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := configureRuntimeEnv(values); err != nil {
+		log.Fatal(err)
+	}
+	getenv := func(key string) string { return envfile.Value(values, key) }
+	addr, token, wgIP := getenv("CONTROL_PLANE_ADDR"), getenv("JOIN_TOKEN"), getenv("WG_IP")
 	if addr == "" || token == "" {
 		log.Fatal("CONTROL_PLANE_ADDR and JOIN_TOKEN must be set")
 	}
 	meshEnabled := false
-	if value := os.Getenv("MESH_ENABLED"); value != "" {
+	if value := getenv("MESH_ENABLED"); value != "" {
 		var err error
 		meshEnabled, err = strconv.ParseBool(value)
 		if err != nil {
@@ -55,15 +68,15 @@ func main() {
 		if _, err := netip.ParseAddr(wgIP); err != nil {
 			log.Fatal("WG_IP must be a valid WireGuard IP address")
 		}
-	} else if os.Getenv("CONTROL_PLANE_CA") == "" {
+	} else if getenv("CONTROL_PLANE_CA") == "" {
 		log.Fatal("MESH_ENABLED requires CONTROL_PLANE_CA")
 	}
-	transport, err := controlCredentials(os.Getenv("CONTROL_PLANE_CA"))
+	transport, err := controlCredentials(getenv("CONTROL_PLANE_CA"))
 	if err != nil {
 		log.Fatalf("configure control plane transport: %v", err)
 	}
 	selfFencing := false
-	if value := os.Getenv("SELF_FENCING"); value != "" {
+	if value := getenv("SELF_FENCING"); value != "" {
 		var err error
 		selfFencing, err = strconv.ParseBool(value)
 		if err != nil {
@@ -71,10 +84,20 @@ func main() {
 		}
 	}
 	if meshEnabled {
-		selfFencing = true
+		available, err := strconv.ParseBool(defaultValue(getenv("MESH_AVAILABILITY_MODE"), "false"))
+		if err != nil {
+			log.Fatalf("invalid MESH_AVAILABILITY_MODE: %v", err)
+		}
+		if available && selfFencing {
+			log.Fatal("MESH_AVAILABILITY_MODE cannot be combined with SELF_FENCING=true")
+		}
+		selfFencing = !available
+		if available {
+			log.Print("WARNING: availability mode can create duplicate replicas and corrupt shared data")
+		}
 	}
 
-	DATA_DIR := os.Getenv("DATA_DIR")
+	DATA_DIR := getenv("DATA_DIR")
 	if DATA_DIR == "" {
 		DATA_DIR = "/var/lib/paas"
 	}
@@ -94,6 +117,13 @@ func main() {
 	}
 
 	// 3. deacouple worker initialization from main logic, prepare for handshake with control plane
+	sharedStorageRoot := defaultValue(getenv("SHARED_STORAGE_ROOT"), "/var/lib/paas/shared-storage")
+	if glusterSource := getenv("GLUSTER_SOURCE"); glusterSource != "" {
+		if err := gluster.EnsureMount(ctx, glusterSource, sharedStorageRoot, getenv("GLUSTER_BACKUP_SERVERS")); err != nil {
+			log.Fatalf("mount glusterfs %q at %q: %v", glusterSource, sharedStorageRoot, err)
+		}
+		log.Printf("glusterfs mounted: source=%s root=%s", glusterSource, sharedStorageRoot)
+	}
 	sm, err := secrets.NewManager("/dev/shm/paas")
 	if err != nil {
 		panic(err)
@@ -106,12 +136,19 @@ func main() {
 	re := reconciler.NewReconciler(rt, sm, prober)
 
 	var meshSession *managedMesh
+	dnsEnabled, err := strconv.ParseBool(defaultValue(getenv("INTERNAL_DNS_ENABLED"), "false"))
+	if err != nil {
+		log.Fatalf("invalid INTERNAL_DNS_ENABLED: %v", err)
+	}
+	if dnsEnabled && !meshEnabled {
+		log.Fatal("INTERNAL_DNS_ENABLED requires MESH_ENABLED")
+	}
 	if meshEnabled {
-		port, err := mesh.ParsePort(os.Getenv("WG_PORT"))
+		port, err := mesh.ParsePort(getenv("WG_PORT"))
 		if err != nil {
 			log.Fatal(err)
 		}
-		meshSession, err = startManagedMesh(ctx, addr, nodeID, token, os.Getenv("WG_ENDPOINT_IP"), DATA_DIR, port, transport, re, rt)
+		meshSession, err = startManagedMesh(ctx, addr, nodeID, token, getenv("WG_ENDPOINT_IP"), DATA_DIR, port, transport, re, rt)
 		if err != nil {
 			log.Fatalf("initialize managed mesh: %v", err)
 		}
@@ -122,6 +159,40 @@ func main() {
 		}()
 		wgIP = meshSession.state.NodeIp
 		prober.SetHost(wgIP)
+		if dnsEnabled {
+			if !meshSession.state.ServiceCatalog {
+				log.Fatal("control plane does not support internal DNS")
+			}
+			gateway, err := rt.EnableInternalDNS()
+			if err != nil {
+				log.Fatal(err)
+			}
+			subnet, err := netip.ParsePrefix(meshSession.state.ContainerSubnet)
+			if err != nil || !subnet.Contains(gateway) {
+				log.Fatal("Docker gateway is outside the managed subnet")
+			}
+			pool, err := netip.ParsePrefix(meshSession.state.ContainerPool)
+			if err != nil {
+				log.Fatalf("invalid container pool: %v", err)
+			}
+			upstream, err := dnsUpstreams(getenv("INTERNAL_DNS_UPSTREAM"), gateway.String())
+			if err != nil {
+				log.Fatal(err)
+			}
+			resolver, err := discovery.Start(net.JoinHostPort(gateway.String(), "53"), subnet, pool, upstream)
+			if err != nil {
+				log.Fatal(err)
+			}
+			if err := resolver.Update(meshSession.state.Services); err != nil {
+				log.Fatal(err)
+			}
+			meshSession.dns = resolver
+			defer func() {
+				if err := resolver.Close(); err != nil {
+					log.Printf("close internal DNS: %v", err)
+				}
+			}()
+		}
 		go meshSession.watch(ctx, stop)
 	}
 
@@ -137,8 +208,54 @@ func main() {
 		Arch:              goruntime.GOARCH,
 		SelfFencing:       selfFencing,
 		RouteCoordination: true,
+		TcpHealth:         true,
+		L4Services:        meshEnabled,
+		Jobs:              getenv("CONTROL_PLANE_CA") != "",
+		ImagePull:         true,
+	}
+	if handshake.Jobs {
+		jobDone := make(chan struct{})
+		go func() {
+			defer close(jobDone)
+			runJobWorker(ctx, addr, DATA_DIR, &pb.JobAgent{NodeId: nodeID, Token: token}, transport, rt, sm)
+		}()
+		defer func() { <-jobDone }()
+	}
+	if registry := getenv("BUILD_REGISTRY"); registry != "" {
+		if getenv("CONTROL_PLANE_CA") == "" {
+			log.Fatal("BUILD_REGISTRY requires CONTROL_PLANE_CA")
+		}
+		for _, name := range []string{"git", "nixpacks", "docker"} {
+			if _, err := exec.LookPath(name); err != nil {
+				log.Fatalf("build worker requires %s: %v", name, err)
+			}
+		}
+		buildDone := make(chan struct{})
+		go func() {
+			defer close(buildDone)
+			runBuildWorker(ctx, addr, &pb.BuildAgent{
+				NodeId: nodeID, Token: token, Arch: goruntime.GOARCH, Registry: registry, SourceSelection: true,
+			}, transport)
+		}()
+		defer func() { <-buildDone }()
 	}
 	runUplink(ctx, addr, handshake, re, rt, transport)
+}
+
+func configureRuntimeEnv(values map[string]string) error {
+	for _, key := range []string{
+		"SHARED_STORAGE_ROOT", "ALLOW_LOCAL_SHARED_STORAGE", "PRIVATE_REGISTRY", "DOCKER_HOST", "DOCKER_API_VERSION",
+		"DOCKER_CONFIG", "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH",
+	} {
+		if value := values[key]; value != "" {
+			if _, exists := os.LookupEnv(key); !exists {
+				if err := os.Setenv(key, value); err != nil {
+					return fmt.Errorf("configure %s: %w", key, err)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func controlCredentials(caFile string) (credentials.TransportCredentials, error) {
@@ -258,6 +375,7 @@ func connectOnce(ctx context.Context, addr string, handshake *pb.Handshake, re *
 	if desired == nil {
 		return false, fmt.Errorf("control plane did not send initial desired state")
 	}
+	logDesiredState("initial", desired)
 	re.SetDesiredState(desired)
 	var watchdog *time.Timer
 	if handshake.SelfFencing {
@@ -304,9 +422,11 @@ func sendLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler
 			if err != nil {
 				log.Printf("failed to collect node metrics: %v", err)
 			}
+			observed := re.BuildObservedPlacements(ctx)
+			logObservedPlacements(observed)
 			msg = &pb.AgentToControl{Payload: &pb.AgentToControl_Heartbeat{Heartbeat: &pb.Heartbeat{
 				Metrics:    metrics,
-				Placements: re.BuildObservedPlacements(ctx),
+				Placements: observed,
 			}}}
 		case chunk := <-logCh:
 			msg = &pb.AgentToControl{Payload: &pb.AgentToControl_LogChunk{LogChunk: chunk}}
@@ -339,11 +459,14 @@ func recvLoop(ctx context.Context, stream agentStream, re *reconciler.Reconciler
 
 		switch payload := msg.Payload.(type) {
 		case *pb.ControlToAgent_HeartbeatAck:
+			log.Printf("[uplink] recv HeartbeatAck")
 		case *pb.ControlToAgent_DesiredState:
+			logDesiredState("update", payload.DesiredState)
 			re.SetDesiredState(payload.DesiredState)
 
 		case *pb.ControlToAgent_LogCommand:
 			cmd := payload.LogCommand
+			log.Printf("[uplink] recv LogCommand placement=%s active=%t", cmd.PlacementId, cmd.Active)
 			cancel, running := activeLogStreams[cmd.PlacementId]
 
 			if !cmd.Active {
@@ -391,4 +514,32 @@ func findContainer(ctx context.Context, rt *runtime.DockerRuntime, placementID s
 		found = c.ContainerID
 	}
 	return found, found != ""
+}
+
+func logDesiredState(kind string, update *pb.DesiredStateUpdate) {
+	if update == nil {
+		return
+	}
+	log.Printf("[uplink] recv DesiredStateUpdate (%s) revision=%d placements=%d", kind, update.Revision, len(update.Placements))
+	for _, p := range update.Placements {
+		spec := p.GetSpec()
+		if spec == nil {
+			log.Printf("[uplink]   placement=%s app=%s (nil spec)", p.PlacementId, p.AppId)
+			continue
+		}
+		log.Printf("[uplink]   placement=%s app=%s slug=%s v=%d image=%s pull=%t port=%d",
+			p.PlacementId, p.AppId, spec.AppSlug, spec.ConfigVersion, spec.Image, spec.PullImage, spec.InternalPort)
+	}
+}
+
+func logObservedPlacements(observed []*pb.Placement) {
+	log.Printf("[uplink] send Heartbeat observed_placements=%d", len(observed))
+	for _, p := range observed {
+		st := p.GetStatus()
+		if st == nil {
+			continue
+		}
+		log.Printf("[uplink]   observed placement=%s state=%s health=%s v=%d rollout=%t err=%q",
+			p.PlacementId, st.State, st.HealthStatus, st.ObservedConfigVersion, st.RolloutInProgress, st.ErrorMessage)
+	}
 }

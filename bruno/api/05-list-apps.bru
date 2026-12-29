@@ -1,0 +1,15 @@
+meta {
+  name: Listar aplicaciones
+  type: http
+  seq: 5
+}
+
+get {
+  url: {{api_url}}/api/v1/apps
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

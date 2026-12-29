@@ -22,6 +22,7 @@ func TestConfigureMeshAndRunContainer(t *testing.T) {
 			PortBindings map[string][]struct {
 				HostIP string `json:"HostIp"`
 			} `json:"PortBindings"`
+			DNS []string `json:"Dns"`
 		} `json:"HostConfig"`
 	}
 
@@ -37,7 +38,7 @@ func TestConfigureMeshAndRunContainer(t *testing.T) {
 					"com.docker.network.bridge.enable_ip_masquerade": "false",
 					"com.docker.network.driver.mtu":                  "1420",
 				},
-				IPAM: network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("10.246.0.0/24")}}},
+				IPAM: network.IPAM{Config: []network.IPAMConfig{{Subnet: netip.MustParsePrefix("10.246.0.0/24"), Gateway: netip.MustParseAddr("10.246.0.1")}}},
 			}})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/containers/paas-"):
 			w.WriteHeader(http.StatusNotFound)
@@ -51,7 +52,7 @@ func TestConfigureMeshAndRunContainer(t *testing.T) {
 		case r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/containers/test-container/start"):
 			w.WriteHeader(http.StatusNoContent)
 		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/containers/test-container/json"):
-			_, _ = w.Write([]byte(`{"Id":"test-container","State":{"Status":"running","Running":true},"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"10.245.0.1","HostPort":"40000"}]}}}`))
+			_, _ = w.Write([]byte(`{"Id":"test-container","State":{"Status":"running","Running":true},"NetworkSettings":{"Ports":{"80/tcp":[{"HostIp":"10.245.0.1","HostPort":"40000"}],"53/udp":[{"HostIp":"10.245.0.1","HostPort":"40001"}]}}}`))
 		default:
 			t.Errorf("unexpected Docker request %s %s", r.Method, r.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -67,6 +68,9 @@ func TestConfigureMeshAndRunContainer(t *testing.T) {
 	if err := rt.ConfigureMesh(t.Context(), "10.246.0.0/24", "10.245.0.1"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := rt.EnableInternalDNS(); err != nil {
+		t.Fatal(err)
+	}
 	_, port, err := rt.RunContainer(context.Background(), &pb.Placement{
 		AppId: "app", PlacementId: "placement", Spec: &pb.PlacementSpec{Image: "image:test", InternalPort: 80, ConfigVersion: 1},
 	}, nil)
@@ -76,6 +80,42 @@ func TestConfigureMeshAndRunContainer(t *testing.T) {
 	bindings := created.HostConfig.PortBindings["80/tcp"]
 	if created.HostConfig.NetworkMode != meshNetworkName || len(bindings) != 1 || bindings[0].HostIP != "10.245.0.1" {
 		t.Fatalf("container not restricted to mesh: %+v", created.HostConfig)
+	}
+	if len(created.HostConfig.DNS) != 1 || created.HostConfig.DNS[0] != "10.246.0.1" {
+		t.Fatalf("container DNS not configured: %+v", created.HostConfig.DNS)
+	}
+	created.HostConfig.PortBindings = nil
+	_, port, err = rt.RunContainer(context.Background(), &pb.Placement{
+		AppId: "dns", PlacementId: "udp", Spec: &pb.PlacementSpec{Image: "image:test", InternalPort: 53, ConfigVersion: 1,
+			TransportProtocol: "udp", HealthPort: 8080},
+	}, nil)
+	if err != nil || port != 40001 {
+		t.Fatalf("run UDP container: port=%d, error=%v", port, err)
+	}
+	bindings = created.HostConfig.PortBindings["53/udp"]
+	if len(bindings) != 1 || bindings[0].HostIP != "10.245.0.1" || len(created.HostConfig.PortBindings) != 1 {
+		t.Fatalf("UDP service or health port published incorrectly: %+v", created.HostConfig.PortBindings)
+	}
+	rt.meshIP = netip.Addr{}
+	created.HostConfig.PortBindings = nil
+	_, _, err = rt.RunContainer(context.Background(), &pb.Placement{
+		AppId: "private", PlacementId: "private", Spec: &pb.PlacementSpec{Image: "image:test", InternalPort: 80, ConfigVersion: 1},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bindings = created.HostConfig.PortBindings["80/tcp"]; len(bindings) != 1 || bindings[0].HostIP != "127.0.0.1" {
+		t.Fatalf("private non-mesh port is not restricted to loopback: %+v", bindings)
+	}
+	created.HostConfig.PortBindings = nil
+	_, _, err = rt.RunContainer(context.Background(), &pb.Placement{
+		AppId: "public", PlacementId: "public", Spec: &pb.PlacementSpec{Image: "image:test", InternalPort: 80, ConfigVersion: 1, RouteManaged: true},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bindings = created.HostConfig.PortBindings["80/tcp"]; len(bindings) != 1 || bindings[0].HostIP != "0.0.0.0" {
+		t.Fatalf("existing non-mesh HTTP ingress binding changed: %+v", bindings)
 	}
 }
 

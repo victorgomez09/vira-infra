@@ -62,6 +62,9 @@
       memory_bytes: memory, env_vars: Object.fromEntries(env.map(({ name, value }) => [name, value])),
       volumes,
       target_arch: arch, domain,
+      ...(initial?.build ? { build: initial.build } : {}),
+      ...(initial?.pull_image ? { pull_image: true } : {}),
+      ...(initial?.migration_command ? { migration_command: initial.migration_command } : {}),
       ...(automatic
         ? { autoscaling: { min_replicas: min, max_replicas: max, target_cpu_percent: target } }
         : { replicas }),

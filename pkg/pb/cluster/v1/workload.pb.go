@@ -114,6 +114,10 @@ type PlacementSpec struct {
 	RouteRejectedContainerId string                 `protobuf:"bytes,13,opt,name=route_rejected_container_id,json=routeRejectedContainerId,proto3" json:"route_rejected_container_id,omitempty"`
 	RouteApprovedRequestId   string                 `protobuf:"bytes,14,opt,name=route_approved_request_id,json=routeApprovedRequestId,proto3" json:"route_approved_request_id,omitempty"`
 	RouteRejectedRequestId   string                 `protobuf:"bytes,15,opt,name=route_rejected_request_id,json=routeRejectedRequestId,proto3" json:"route_rejected_request_id,omitempty"`
+	HealthProtocol           string                 `protobuf:"bytes,16,opt,name=health_protocol,json=healthProtocol,proto3" json:"health_protocol,omitempty"`
+	TransportProtocol        string                 `protobuf:"bytes,17,opt,name=transport_protocol,json=transportProtocol,proto3" json:"transport_protocol,omitempty"`
+	HealthPort               uint32                 `protobuf:"varint,18,opt,name=health_port,json=healthPort,proto3" json:"health_port,omitempty"`
+	PullImage                bool                   `protobuf:"varint,19,opt,name=pull_image,json=pullImage,proto3" json:"pull_image,omitempty"`
 	unknownFields            protoimpl.UnknownFields
 	sizeCache                protoimpl.SizeCache
 }
@@ -253,6 +257,34 @@ func (x *PlacementSpec) GetRouteRejectedRequestId() string {
 	return ""
 }
 
+func (x *PlacementSpec) GetHealthProtocol() string {
+	if x != nil {
+		return x.HealthProtocol
+	}
+	return ""
+}
+
+func (x *PlacementSpec) GetTransportProtocol() string {
+	if x != nil {
+		return x.TransportProtocol
+	}
+	return ""
+}
+
+func (x *PlacementSpec) GetHealthPort() uint32 {
+	if x != nil {
+		return x.HealthPort
+	}
+	return 0
+}
+
+func (x *PlacementSpec) GetPullImage() bool {
+	if x != nil {
+		return x.PullImage
+	}
+	return false
+}
+
 type PlacementStatus struct {
 	state                 protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId           string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
@@ -270,6 +302,8 @@ type PlacementStatus struct {
 	ReadyRequestId        string                 `protobuf:"bytes,13,opt,name=ready_request_id,json=readyRequestId,proto3" json:"ready_request_id,omitempty"`
 	RollbackRequestId     string                 `protobuf:"bytes,14,opt,name=rollback_request_id,json=rollbackRequestId,proto3" json:"rollback_request_id,omitempty"`
 	ContainerIp           string                 `protobuf:"bytes,15,opt,name=container_ip,json=containerIp,proto3" json:"container_ip,omitempty"` // IP del contenedor en la red gestionada, si existe
+	MemoryBytes           uint64                 `protobuf:"varint,16,opt,name=memory_bytes,json=memoryBytes,proto3" json:"memory_bytes,omitempty"`
+	MemorySampleValid     bool                   `protobuf:"varint,17,opt,name=memory_sample_valid,json=memorySampleValid,proto3" json:"memory_sample_valid,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -409,12 +443,27 @@ func (x *PlacementStatus) GetContainerIp() string {
 	return ""
 }
 
+func (x *PlacementStatus) GetMemoryBytes() uint64 {
+	if x != nil {
+		return x.MemoryBytes
+	}
+	return 0
+}
+
+func (x *PlacementStatus) GetMemorySampleValid() bool {
+	if x != nil {
+		return x.MemorySampleValid
+	}
+	return false
+}
+
 type BackendStatus struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	ContainerId   string                 `protobuf:"bytes,1,opt,name=container_id,json=containerId,proto3" json:"container_id,omitempty"`
 	ConfigVersion uint32                 `protobuf:"varint,2,opt,name=config_version,json=configVersion,proto3" json:"config_version,omitempty"`
 	HostPort      uint32                 `protobuf:"varint,3,opt,name=host_port,json=hostPort,proto3" json:"host_port,omitempty"`
 	HealthStatus  string                 `protobuf:"bytes,4,opt,name=health_status,json=healthStatus,proto3" json:"health_status,omitempty"`
+	ContainerIp   string                 `protobuf:"bytes,5,opt,name=container_ip,json=containerIp,proto3" json:"container_ip,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -473,6 +522,13 @@ func (x *BackendStatus) GetHostPort() uint32 {
 func (x *BackendStatus) GetHealthStatus() string {
 	if x != nil {
 		return x.HealthStatus
+	}
+	return ""
+}
+
+func (x *BackendStatus) GetContainerIp() string {
+	if x != nil {
+		return x.ContainerIp
 	}
 	return ""
 }
@@ -616,7 +672,7 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x06app_id\x18\x02 \x01(\tR\x05appId\x12\x17\n" +
 	"\anode_id\x18\x03 \x01(\tR\x06nodeId\x12-\n" +
 	"\x04spec\x18\x04 \x01(\v2\x19.cluster.v1.PlacementSpecR\x04spec\x123\n" +
-	"\x06status\x18\x05 \x01(\v2\x1b.cluster.v1.PlacementStatusR\x06status\"\xfd\x05\n" +
+	"\x06status\x18\x05 \x01(\v2\x1b.cluster.v1.PlacementStatusR\x06status\"\x95\a\n" +
 	"\rPlacementSpec\x12\x19\n" +
 	"\bapp_slug\x18\x01 \x01(\tR\aappSlug\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12%\n" +
@@ -634,10 +690,16 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x1broute_approved_container_id\x18\f \x01(\tR\x18routeApprovedContainerId\x12=\n" +
 	"\x1broute_rejected_container_id\x18\r \x01(\tR\x18routeRejectedContainerId\x129\n" +
 	"\x19route_approved_request_id\x18\x0e \x01(\tR\x16routeApprovedRequestId\x129\n" +
-	"\x19route_rejected_request_id\x18\x0f \x01(\tR\x16routeRejectedRequestId\x1a:\n" +
+	"\x19route_rejected_request_id\x18\x0f \x01(\tR\x16routeRejectedRequestId\x12'\n" +
+	"\x0fhealth_protocol\x18\x10 \x01(\tR\x0ehealthProtocol\x12-\n" +
+	"\x12transport_protocol\x18\x11 \x01(\tR\x11transportProtocol\x12\x1f\n" +
+	"\vhealth_port\x18\x12 \x01(\rR\n" +
+	"healthPort\x12\x1d\n" +
+	"\n" +
+	"pull_image\x18\x13 \x01(\bR\tpullImage\x1a:\n" +
 	"\fEnvVarsEntry\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
-	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xfa\x04\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01\"\xcd\x05\n" +
 	"\x0fPlacementStatus\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x126\n" +
 	"\x17observed_config_version\x18\x02 \x01(\rR\x15observedConfigVersion\x12\x14\n" +
@@ -655,12 +717,15 @@ const file_cluster_v1_workload_proto_rawDesc = "" +
 	"\x15rollback_container_id\x18\f \x01(\tR\x13rollbackContainerId\x12(\n" +
 	"\x10ready_request_id\x18\r \x01(\tR\x0ereadyRequestId\x12.\n" +
 	"\x13rollback_request_id\x18\x0e \x01(\tR\x11rollbackRequestId\x12!\n" +
-	"\fcontainer_ip\x18\x0f \x01(\tR\vcontainerIp\"\x9b\x01\n" +
+	"\fcontainer_ip\x18\x0f \x01(\tR\vcontainerIp\x12!\n" +
+	"\fmemory_bytes\x18\x10 \x01(\x04R\vmemoryBytes\x12.\n" +
+	"\x13memory_sample_valid\x18\x11 \x01(\bR\x11memorySampleValid\"\xbe\x01\n" +
 	"\rBackendStatus\x12!\n" +
 	"\fcontainer_id\x18\x01 \x01(\tR\vcontainerId\x12%\n" +
 	"\x0econfig_version\x18\x02 \x01(\rR\rconfigVersion\x12\x1b\n" +
 	"\thost_port\x18\x03 \x01(\rR\bhostPort\x12#\n" +
-	"\rhealth_status\x18\x04 \x01(\tR\fhealthStatus\"a\n" +
+	"\rhealth_status\x18\x04 \x01(\tR\fhealthStatus\x12!\n" +
+	"\fcontainer_ip\x18\x05 \x01(\tR\vcontainerIp\"a\n" +
 	"\n" +
 	"SecretFile\x12\x1a\n" +
 	"\bfilename\x18\x01 \x01(\tR\bfilename\x12\x1d\n" +

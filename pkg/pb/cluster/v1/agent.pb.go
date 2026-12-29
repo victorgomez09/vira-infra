@@ -180,6 +180,8 @@ type MeshState struct {
 	NodePool        string                 `protobuf:"bytes,3,opt,name=node_pool,json=nodePool,proto3" json:"node_pool,omitempty"`
 	ContainerPool   string                 `protobuf:"bytes,4,opt,name=container_pool,json=containerPool,proto3" json:"container_pool,omitempty"`
 	Peers           []*MeshPeer            `protobuf:"bytes,5,rep,name=peers,proto3" json:"peers,omitempty"`
+	Services        []*InternalService     `protobuf:"bytes,6,rep,name=services,proto3" json:"services,omitempty"`
+	ServiceCatalog  bool                   `protobuf:"varint,7,opt,name=service_catalog,json=serviceCatalog,proto3" json:"service_catalog,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -249,6 +251,72 @@ func (x *MeshState) GetPeers() []*MeshPeer {
 	return nil
 }
 
+func (x *MeshState) GetServices() []*InternalService {
+	if x != nil {
+		return x.Services
+	}
+	return nil
+}
+
+func (x *MeshState) GetServiceCatalog() bool {
+	if x != nil {
+		return x.ServiceCatalog
+	}
+	return false
+}
+
+type InternalService struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Name          string                 `protobuf:"bytes,1,opt,name=name,proto3" json:"name,omitempty"`
+	Addresses     []string               `protobuf:"bytes,2,rep,name=addresses,proto3" json:"addresses,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *InternalService) Reset() {
+	*x = InternalService{}
+	mi := &file_cluster_v1_agent_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *InternalService) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*InternalService) ProtoMessage() {}
+
+func (x *InternalService) ProtoReflect() protoreflect.Message {
+	mi := &file_cluster_v1_agent_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use InternalService.ProtoReflect.Descriptor instead.
+func (*InternalService) Descriptor() ([]byte, []int) {
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *InternalService) GetName() string {
+	if x != nil {
+		return x.Name
+	}
+	return ""
+}
+
+func (x *InternalService) GetAddresses() []string {
+	if x != nil {
+		return x.Addresses
+	}
+	return nil
+}
+
 // Mensajes del Worker Agent hacia el Control Plane
 type AgentToControl struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -264,7 +332,7 @@ type AgentToControl struct {
 
 func (x *AgentToControl) Reset() {
 	*x = AgentToControl{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[3]
+	mi := &file_cluster_v1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -276,7 +344,7 @@ func (x *AgentToControl) String() string {
 func (*AgentToControl) ProtoMessage() {}
 
 func (x *AgentToControl) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[3]
+	mi := &file_cluster_v1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -289,7 +357,7 @@ func (x *AgentToControl) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentToControl.ProtoReflect.Descriptor instead.
 func (*AgentToControl) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *AgentToControl) GetPayload() isAgentToControl_Payload {
@@ -357,13 +425,17 @@ type Handshake struct {
 	Arch              string                 `protobuf:"bytes,5,opt,name=arch,proto3" json:"arch,omitempty"`                                   // Arquitectura del nodo (amd64, arm64)
 	SelfFencing       bool                   `protobuf:"varint,6,opt,name=self_fencing,json=selfFencing,proto3" json:"self_fencing,omitempty"` // El agente detiene sus contenedores al perder el control plane
 	RouteCoordination bool                   `protobuf:"varint,7,opt,name=route_coordination,json=routeCoordination,proto3" json:"route_coordination,omitempty"`
+	TcpHealth         bool                   `protobuf:"varint,8,opt,name=tcp_health,json=tcpHealth,proto3" json:"tcp_health,omitempty"`
+	L4Services        bool                   `protobuf:"varint,9,opt,name=l4_services,json=l4Services,proto3" json:"l4_services,omitempty"`
+	Jobs              bool                   `protobuf:"varint,10,opt,name=jobs,proto3" json:"jobs,omitempty"`
+	ImagePull         bool                   `protobuf:"varint,11,opt,name=image_pull,json=imagePull,proto3" json:"image_pull,omitempty"`
 	unknownFields     protoimpl.UnknownFields
 	sizeCache         protoimpl.SizeCache
 }
 
 func (x *Handshake) Reset() {
 	*x = Handshake{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[4]
+	mi := &file_cluster_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -375,7 +447,7 @@ func (x *Handshake) String() string {
 func (*Handshake) ProtoMessage() {}
 
 func (x *Handshake) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[4]
+	mi := &file_cluster_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -388,7 +460,7 @@ func (x *Handshake) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Handshake.ProtoReflect.Descriptor instead.
 func (*Handshake) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Handshake) GetNodeId() string {
@@ -440,6 +512,34 @@ func (x *Handshake) GetRouteCoordination() bool {
 	return false
 }
 
+func (x *Handshake) GetTcpHealth() bool {
+	if x != nil {
+		return x.TcpHealth
+	}
+	return false
+}
+
+func (x *Handshake) GetL4Services() bool {
+	if x != nil {
+		return x.L4Services
+	}
+	return false
+}
+
+func (x *Handshake) GetJobs() bool {
+	if x != nil {
+		return x.Jobs
+	}
+	return false
+}
+
+func (x *Handshake) GetImagePull() bool {
+	if x != nil {
+		return x.ImagePull
+	}
+	return false
+}
+
 type Heartbeat struct {
 	state   protoimpl.MessageState `protogen:"open.v1"`
 	Metrics *NodeMetrics           `protobuf:"bytes,1,opt,name=metrics,proto3" json:"metrics,omitempty"`
@@ -451,7 +551,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[5]
+	mi := &file_cluster_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -463,7 +563,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[5]
+	mi := &file_cluster_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -476,7 +576,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Heartbeat) GetMetrics() *NodeMetrics {
@@ -509,7 +609,7 @@ type NodeMetrics struct {
 
 func (x *NodeMetrics) Reset() {
 	*x = NodeMetrics{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	mi := &file_cluster_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -521,7 +621,7 @@ func (x *NodeMetrics) String() string {
 func (*NodeMetrics) ProtoMessage() {}
 
 func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[6]
+	mi := &file_cluster_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -534,7 +634,7 @@ func (x *NodeMetrics) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NodeMetrics.ProtoReflect.Descriptor instead.
 func (*NodeMetrics) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *NodeMetrics) GetCpuCores() uint32 {
@@ -604,7 +704,7 @@ type LogChunk struct {
 
 func (x *LogChunk) Reset() {
 	*x = LogChunk{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[7]
+	mi := &file_cluster_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -616,7 +716,7 @@ func (x *LogChunk) String() string {
 func (*LogChunk) ProtoMessage() {}
 
 func (x *LogChunk) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[7]
+	mi := &file_cluster_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -629,7 +729,7 @@ func (x *LogChunk) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogChunk.ProtoReflect.Descriptor instead.
 func (*LogChunk) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *LogChunk) GetPlacementId() string {
@@ -668,7 +768,7 @@ type ControlToAgent struct {
 
 func (x *ControlToAgent) Reset() {
 	*x = ControlToAgent{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[8]
+	mi := &file_cluster_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -680,7 +780,7 @@ func (x *ControlToAgent) String() string {
 func (*ControlToAgent) ProtoMessage() {}
 
 func (x *ControlToAgent) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[8]
+	mi := &file_cluster_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -693,7 +793,7 @@ func (x *ControlToAgent) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ControlToAgent.ProtoReflect.Descriptor instead.
 func (*ControlToAgent) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *ControlToAgent) GetPayload() isControlToAgent_Payload {
@@ -760,7 +860,7 @@ type HeartbeatAck struct {
 
 func (x *HeartbeatAck) Reset() {
 	*x = HeartbeatAck{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[9]
+	mi := &file_cluster_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -772,7 +872,7 @@ func (x *HeartbeatAck) String() string {
 func (*HeartbeatAck) ProtoMessage() {}
 
 func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[9]
+	mi := &file_cluster_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -785,7 +885,7 @@ func (x *HeartbeatAck) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use HeartbeatAck.ProtoReflect.Descriptor instead.
 func (*HeartbeatAck) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 type DesiredStateUpdate struct {
@@ -799,7 +899,7 @@ type DesiredStateUpdate struct {
 
 func (x *DesiredStateUpdate) Reset() {
 	*x = DesiredStateUpdate{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[10]
+	mi := &file_cluster_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -811,7 +911,7 @@ func (x *DesiredStateUpdate) String() string {
 func (*DesiredStateUpdate) ProtoMessage() {}
 
 func (x *DesiredStateUpdate) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[10]
+	mi := &file_cluster_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -824,7 +924,7 @@ func (x *DesiredStateUpdate) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DesiredStateUpdate.ProtoReflect.Descriptor instead.
 func (*DesiredStateUpdate) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *DesiredStateUpdate) GetRevision() uint64 {
@@ -851,7 +951,7 @@ type LogStreamCommand struct {
 
 func (x *LogStreamCommand) Reset() {
 	*x = LogStreamCommand{}
-	mi := &file_cluster_v1_agent_proto_msgTypes[11]
+	mi := &file_cluster_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -863,7 +963,7 @@ func (x *LogStreamCommand) String() string {
 func (*LogStreamCommand) ProtoMessage() {}
 
 func (x *LogStreamCommand) ProtoReflect() protoreflect.Message {
-	mi := &file_cluster_v1_agent_proto_msgTypes[11]
+	mi := &file_cluster_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -876,7 +976,7 @@ func (x *LogStreamCommand) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use LogStreamCommand.ProtoReflect.Descriptor instead.
 func (*LogStreamCommand) Descriptor() ([]byte, []int) {
-	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_cluster_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *LogStreamCommand) GetPlacementId() string {
@@ -914,18 +1014,23 @@ const file_cluster_v1_agent_proto_rawDesc = "" +
 	"public_key\x18\x02 \x01(\tR\tpublicKey\x12\x1a\n" +
 	"\bendpoint\x18\x03 \x01(\tR\bendpoint\x12\x17\n" +
 	"\anode_ip\x18\x04 \x01(\tR\x06nodeIp\x12)\n" +
-	"\x10container_subnet\x18\x05 \x01(\tR\x0fcontainerSubnet\"\xbf\x01\n" +
+	"\x10container_subnet\x18\x05 \x01(\tR\x0fcontainerSubnet\"\xa1\x02\n" +
 	"\tMeshState\x12\x17\n" +
 	"\anode_ip\x18\x01 \x01(\tR\x06nodeIp\x12)\n" +
 	"\x10container_subnet\x18\x02 \x01(\tR\x0fcontainerSubnet\x12\x1b\n" +
 	"\tnode_pool\x18\x03 \x01(\tR\bnodePool\x12%\n" +
 	"\x0econtainer_pool\x18\x04 \x01(\tR\rcontainerPool\x12*\n" +
-	"\x05peers\x18\x05 \x03(\v2\x14.cluster.v1.MeshPeerR\x05peers\"\xbe\x01\n" +
+	"\x05peers\x18\x05 \x03(\v2\x14.cluster.v1.MeshPeerR\x05peers\x127\n" +
+	"\bservices\x18\x06 \x03(\v2\x1b.cluster.v1.InternalServiceR\bservices\x12'\n" +
+	"\x0fservice_catalog\x18\a \x01(\bR\x0eserviceCatalog\"C\n" +
+	"\x0fInternalService\x12\x12\n" +
+	"\x04name\x18\x01 \x01(\tR\x04name\x12\x1c\n" +
+	"\taddresses\x18\x02 \x03(\tR\taddresses\"\xbe\x01\n" +
 	"\x0eAgentToControl\x125\n" +
 	"\thandshake\x18\x01 \x01(\v2\x15.cluster.v1.HandshakeH\x00R\thandshake\x125\n" +
 	"\theartbeat\x18\x02 \x01(\v2\x15.cluster.v1.HeartbeatH\x00R\theartbeat\x123\n" +
 	"\tlog_chunk\x18\x03 \x01(\v2\x14.cluster.v1.LogChunkH\x00R\blogChunkB\t\n" +
-	"\apayload\"\xda\x01\n" +
+	"\apayload\"\xcd\x02\n" +
 	"\tHandshake\x12\x17\n" +
 	"\anode_id\x18\x01 \x01(\tR\x06nodeId\x12\x1d\n" +
 	"\n" +
@@ -934,7 +1039,15 @@ const file_cluster_v1_agent_proto_rawDesc = "" +
 	"\x05wg_ip\x18\x04 \x01(\tR\x04wgIp\x12\x12\n" +
 	"\x04arch\x18\x05 \x01(\tR\x04arch\x12!\n" +
 	"\fself_fencing\x18\x06 \x01(\bR\vselfFencing\x12-\n" +
-	"\x12route_coordination\x18\a \x01(\bR\x11routeCoordination\"u\n" +
+	"\x12route_coordination\x18\a \x01(\bR\x11routeCoordination\x12\x1d\n" +
+	"\n" +
+	"tcp_health\x18\b \x01(\bR\ttcpHealth\x12\x1f\n" +
+	"\vl4_services\x18\t \x01(\bR\n" +
+	"l4Services\x12\x12\n" +
+	"\x04jobs\x18\n" +
+	" \x01(\bR\x04jobs\x12\x1d\n" +
+	"\n" +
+	"image_pull\x18\v \x01(\bR\timagePull\"u\n" +
 	"\tHeartbeat\x121\n" +
 	"\ametrics\x18\x01 \x01(\v2\x17.cluster.v1.NodeMetricsR\ametrics\x125\n" +
 	"\n" +
@@ -984,38 +1097,40 @@ func file_cluster_v1_agent_proto_rawDescGZIP() []byte {
 	return file_cluster_v1_agent_proto_rawDescData
 }
 
-var file_cluster_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 12)
+var file_cluster_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 13)
 var file_cluster_v1_agent_proto_goTypes = []any{
 	(*MeshRegistration)(nil),   // 0: cluster.v1.MeshRegistration
 	(*MeshPeer)(nil),           // 1: cluster.v1.MeshPeer
 	(*MeshState)(nil),          // 2: cluster.v1.MeshState
-	(*AgentToControl)(nil),     // 3: cluster.v1.AgentToControl
-	(*Handshake)(nil),          // 4: cluster.v1.Handshake
-	(*Heartbeat)(nil),          // 5: cluster.v1.Heartbeat
-	(*NodeMetrics)(nil),        // 6: cluster.v1.NodeMetrics
-	(*LogChunk)(nil),           // 7: cluster.v1.LogChunk
-	(*ControlToAgent)(nil),     // 8: cluster.v1.ControlToAgent
-	(*HeartbeatAck)(nil),       // 9: cluster.v1.HeartbeatAck
-	(*DesiredStateUpdate)(nil), // 10: cluster.v1.DesiredStateUpdate
-	(*LogStreamCommand)(nil),   // 11: cluster.v1.LogStreamCommand
-	(*Placement)(nil),          // 12: cluster.v1.Placement
+	(*InternalService)(nil),    // 3: cluster.v1.InternalService
+	(*AgentToControl)(nil),     // 4: cluster.v1.AgentToControl
+	(*Handshake)(nil),          // 5: cluster.v1.Handshake
+	(*Heartbeat)(nil),          // 6: cluster.v1.Heartbeat
+	(*NodeMetrics)(nil),        // 7: cluster.v1.NodeMetrics
+	(*LogChunk)(nil),           // 8: cluster.v1.LogChunk
+	(*ControlToAgent)(nil),     // 9: cluster.v1.ControlToAgent
+	(*HeartbeatAck)(nil),       // 10: cluster.v1.HeartbeatAck
+	(*DesiredStateUpdate)(nil), // 11: cluster.v1.DesiredStateUpdate
+	(*LogStreamCommand)(nil),   // 12: cluster.v1.LogStreamCommand
+	(*Placement)(nil),          // 13: cluster.v1.Placement
 }
 var file_cluster_v1_agent_proto_depIdxs = []int32{
 	1,  // 0: cluster.v1.MeshState.peers:type_name -> cluster.v1.MeshPeer
-	4,  // 1: cluster.v1.AgentToControl.handshake:type_name -> cluster.v1.Handshake
-	5,  // 2: cluster.v1.AgentToControl.heartbeat:type_name -> cluster.v1.Heartbeat
-	7,  // 3: cluster.v1.AgentToControl.log_chunk:type_name -> cluster.v1.LogChunk
-	6,  // 4: cluster.v1.Heartbeat.metrics:type_name -> cluster.v1.NodeMetrics
-	12, // 5: cluster.v1.Heartbeat.placements:type_name -> cluster.v1.Placement
-	10, // 6: cluster.v1.ControlToAgent.desired_state:type_name -> cluster.v1.DesiredStateUpdate
-	11, // 7: cluster.v1.ControlToAgent.log_command:type_name -> cluster.v1.LogStreamCommand
-	9,  // 8: cluster.v1.ControlToAgent.heartbeat_ack:type_name -> cluster.v1.HeartbeatAck
-	12, // 9: cluster.v1.DesiredStateUpdate.placements:type_name -> cluster.v1.Placement
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	3,  // 1: cluster.v1.MeshState.services:type_name -> cluster.v1.InternalService
+	5,  // 2: cluster.v1.AgentToControl.handshake:type_name -> cluster.v1.Handshake
+	6,  // 3: cluster.v1.AgentToControl.heartbeat:type_name -> cluster.v1.Heartbeat
+	8,  // 4: cluster.v1.AgentToControl.log_chunk:type_name -> cluster.v1.LogChunk
+	7,  // 5: cluster.v1.Heartbeat.metrics:type_name -> cluster.v1.NodeMetrics
+	13, // 6: cluster.v1.Heartbeat.placements:type_name -> cluster.v1.Placement
+	11, // 7: cluster.v1.ControlToAgent.desired_state:type_name -> cluster.v1.DesiredStateUpdate
+	12, // 8: cluster.v1.ControlToAgent.log_command:type_name -> cluster.v1.LogStreamCommand
+	10, // 9: cluster.v1.ControlToAgent.heartbeat_ack:type_name -> cluster.v1.HeartbeatAck
+	13, // 10: cluster.v1.DesiredStateUpdate.placements:type_name -> cluster.v1.Placement
+	11, // [11:11] is the sub-list for method output_type
+	11, // [11:11] is the sub-list for method input_type
+	11, // [11:11] is the sub-list for extension type_name
+	11, // [11:11] is the sub-list for extension extendee
+	0,  // [0:11] is the sub-list for field type_name
 }
 
 func init() { file_cluster_v1_agent_proto_init() }
@@ -1024,12 +1139,12 @@ func file_cluster_v1_agent_proto_init() {
 		return
 	}
 	file_cluster_v1_workload_proto_init()
-	file_cluster_v1_agent_proto_msgTypes[3].OneofWrappers = []any{
+	file_cluster_v1_agent_proto_msgTypes[4].OneofWrappers = []any{
 		(*AgentToControl_Handshake)(nil),
 		(*AgentToControl_Heartbeat)(nil),
 		(*AgentToControl_LogChunk)(nil),
 	}
-	file_cluster_v1_agent_proto_msgTypes[8].OneofWrappers = []any{
+	file_cluster_v1_agent_proto_msgTypes[9].OneofWrappers = []any{
 		(*ControlToAgent_DesiredState)(nil),
 		(*ControlToAgent_LogCommand)(nil),
 		(*ControlToAgent_HeartbeatAck)(nil),
@@ -1040,7 +1155,7 @@ func file_cluster_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_cluster_v1_agent_proto_rawDesc), len(file_cluster_v1_agent_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   12,
+			NumMessages:   13,
 			NumExtensions: 0,
 			NumServices:   0,
 		},

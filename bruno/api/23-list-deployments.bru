@@ -1,0 +1,15 @@
+meta {
+  name: Historial de despliegues de aplicación
+  type: http
+  seq: 23
+}
+
+get {
+  url: {{api_url}}/api/v1/deployments?app_id={{app_id}}&limit=50&offset=0
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

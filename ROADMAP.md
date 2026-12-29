@@ -95,6 +95,29 @@ Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-a
 
 # CONTROL PLANE
 
+## Despliegue desde código fuente
+
+Al crear o actualizar con `POST /api/v1/apps` o `PUT /api/v1/apps/{app_id}`, proporciona una imagen de Docker Hub en `image` **o** una fuente en `build`, pero no ambas. Para fuente, consulta [examples/app.json](./examples/app.json): `build` contiene el repositorio HTTPS, la rama y el directorio a construir; no envíes `build.image`, pues el control plane genera el destino. Por defecto se usa la rama predeterminada; `branch` selecciona otra, `revision` fija un commit completo y `path` selecciona un subdirectorio. La ruta no puede salir del repositorio. Las ramas se resuelven al iniciar cada intento; usa `revision` para fijar el código. Las respuestas incluyen la imagen activa y el destino generado; omítelos al enviar una actualización desde fuente.
+
+`POST /api/v1/deployments` recibe `{"app_id":"ID"}`. Para una app desde fuente, construye automáticamente si aún no hay imagen publicada; en otro caso redespliega la última publicada. Para una app con `image`, descarga la referencia de Docker Hub aunque exista en caché. Con `{"app_id":"ID","build":true}` fuerza una nueva construcción desde `build`. Las réplicas y migraciones de una app nueva desde fuente esperan a que la imagen esté disponible. Se mantienen los secretos, variables, volúmenes y política de réplicas de la app. Para construir, `target_arch` debe ser `amd64` o `arm64`.
+
+La referencia de imagen publicada se conserva en SQLite junto con el estado y la fecha de publicación de cada construcción; consulta `GET /api/v1/deployments?app_id=ID`. Todavía no existe una operación de rollback. Un tag mutable como `latest` puede cambiar durante el rollout y no identifica una imagen inmutable.
+
+Configura TLS gRPC (`GRPC_TLS_CERT`/`GRPC_TLS_KEY` o `GRPC_TLS_AUTO_DIR`), `NODE_TOKENS` y `BUILD_REGISTRY` en el control plane. `BUILD_REGISTRY` es el host y puerto del registry privado compartido (por ejemplo, `registry.example.com`), accesible desde el control plane y los agentes; no incluyas esquema ni ruta. Cada agente debe tener su `node_id` persistente en `DATA_DIR/node_id`, su token individual como `JOIN_TOKEN`, `CONTROL_PLANE_CA` con la CA correspondiente y `PRIVATE_REGISTRY` con el mismo host y puerto. Configura previamente las credenciales de Docker para ese usuario mediante `docker login`. El registry debe usar HTTPS, exigir autenticación y limitar sus permisos a los agentes: Vira no configura ni verifica la política de acceso del registry.
+
+En cada agente que pueda construir, instala Git, Nixpacks y Docker y configura además `BUILD_REGISTRY` con el mismo host y puerto. El control plane asigna el trabajo automáticamente al primer constructor conectado con registry y arquitectura compatibles. Git, Nixpacks y `docker push` se ejecutan como procesos separados, con un límite de 30 minutos por intento; `docker pull` usa las credenciales locales para el registry privado. La construcción ejecuta código del repositorio: usa únicamente fuentes y agentes de confianza. No incluyas credenciales en el manifiesto.
+
+Nixpacks está en [modo de mantenimiento](https://nixpacks.com/docs/install); tenlo en cuenta al elegir versiones y dependencias de las aplicaciones.
+
+```sh
+curl -X POST http://127.0.0.1:8080/api/v1/deployments \
+  -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"app_id":"ID","build":true}'
+curl -H "Authorization: Bearer $API_TOKEN" http://127.0.0.1:8080/api/v1/deployments/ID
+```
+
+La respuesta inicial contiene el identificador y `queued` para una construcción o `published` si no se construye; el estado puede ser `building`, `published`, `succeeded` o `failed`. `succeeded` indica que se ha actualizado la configuración deseada, no que las réplicas ya estén sanas. Si la aplicación cambia mientras se prepara el despliegue, este falla en vez de sobrescribirla. Los agentes antiguos no reciben revisiones que exigen actualizar la imagen; actualízalos antes de redesplegar.
+
 ## Fases 1 y 2: SQLite y sincronización de agentes
 
 El control plane vive en `cmd/control-plane` y comparte `internal/controlplane` entre Gin (REST) y gRPC. SQLite usa WAL y una conexión para serializar escrituras.
@@ -103,7 +126,9 @@ El control plane vive en `cmd/control-plane` y comparte `internal/controlplane` 
 
 El panel Svelte se incluye en el binario del control plane y escucha por defecto en `http://127.0.0.1:8081`; `DASHBOARD_ADDR` permite cambiar el puerto o la dirección, siempre que sea loopback. No expongas este servidor HTTP mediante un proxy remoto: el panel aún no admite HTTPS ni sesiones seguras para acceso remoto. La API y gRPC mantienen sus credenciales y direcciones anteriores.
 
-Antes de entrar, crea un administrador desde una terminal local, usando la misma configuración y `SQLITE_PATH` que el control plane:
+Al abrir un panel sin usuarios, el formulario de registro crea el primer administrador. Completa este paso antes de compartir el acceso local a la máquina: cualquier usuario local capaz de acceder al panel puede crear esa primera cuenta. Una vez creada, el registro inicial se cierra y los administradores autenticados pueden crear usuarios con rol `admin` o `viewer` desde el panel.
+
+Como alternativa, crea usuarios desde una terminal local, usando la misma configuración y `SQLITE_PATH` que el control plane:
 
 ```sh
 go run ./cmd/control-plane create-user admin admin
@@ -111,15 +136,17 @@ go run ./cmd/control-plane create-user admin admin
 go run ./cmd/control-plane create-user lector viewer
 ```
 
-El comando solicita y confirma la contraseña sin mostrarla; debe tener entre 12 y 1024 bytes. Los usuarios se guardan en SQLite con contraseñas derivadas mediante Argon2id. `admin` puede consultar nodos y crear, actualizar o borrar aplicaciones; `viewer` solo puede consultar. Los lectores pueden ver la configuración de las aplicaciones, incluidas las variables de entorno, por lo que estas no deben contener secretos. La administración de usuarios se hace por ahora mediante el comando local; no hay recuperación de contraseña ni gestión de usuarios desde el panel. Las sesiones caducan a las 12 horas.
+El comando solicita y confirma la contraseña sin mostrarla; debe tener entre 12 y 1024 bytes. Los usuarios se guardan en SQLite con contraseñas derivadas mediante Argon2id. `admin` puede consultar nodos, administrar usuarios y crear, actualizar o borrar aplicaciones; `viewer` solo puede consultar. Los lectores pueden ver la configuración de las aplicaciones, incluidas las variables de entorno, por lo que estas no deben contener secretos. No hay recuperación de contraseña ni edición o eliminación de usuarios desde el panel. Las sesiones caducan a las 12 horas.
 
 El panel Svelte y TypeScript consulta nodos y placements y permite gestionar aplicaciones mediante formularios, incluyendo réplicas, variables, secretos y volúmenes compartidos. Los secretos guardados no se muestran; se pueden añadir, sustituir por nombre o eliminar sin modificar los demás. El aprovisionamiento automático de nodos por SSH aún no está disponible. El diseño de usuario y permisos es independiente del token de administración de la API. Para reconstruir los archivos integrados después de editar [web/](./web/), ejecuta `make web-build`; esto requiere Node.js y npm. Los archivos compilados se incluyen en el repositorio para que la compilación Go no requiera Node.
+
+Para desarrollar el panel, configura `control-plane.env` (o genera un laboratorio con `make setup-local`), instala las dependencias con `npm ci --prefix web` y ejecuta `make dev` desde la raíz. El comando arranca el control plane y Vite en `http://127.0.0.1:5173`, con recarga en caliente y un proxy de `/api` al servidor local del panel (`DASHBOARD_ADDR`). Registra el primer administrador desde el navegador y detén ambos procesos con Ctrl+C. Para ejecutar solo Vite con un control plane ya arrancado, usa `npm run dev --prefix web`.
 
 El administrador puede comprobar la conexión SSH a un servidor sin modificarlo: configura `SSH_IDENTITY_FILE` con la ruta de una clave privada sin contraseña y `SSH_KNOWN_HOSTS_FILE` con un archivo `known_hosts` cuya huella se haya verificado previamente por un canal de confianza. La prueba rechaza hosts desconocidos o cuya clave haya cambiado. Solo consulta el kernel, la arquitectura y el identificador de distribución; no instala paquetes, no configura WireGuard ni incorpora el nodo al clúster.
 
 Al actualizar una aplicación, la API acepta `secret_changes` con `upsert` (secretos completos, incluido `content_base64`) y `delete` (nombres). Los cambios se aplican atómicamente a los secretos existentes; no puede combinarse con `secrets`, que sigue reemplazando la lista completa. No se devuelve el contenido de los secretos.
 
-1. En el control plane, configura `API_TOKEN` y `JOIN_TOKEN` con valores fuertes y distintos y ejecuta `go run ./cmd/control-plane`. Puedes exportarlos o copiar `.env.example` a `.env` en el directorio desde el que arrancas el proceso, protegerlo con `chmod 600 .env` y editarlo. El archivo `.env` es opcional, está excluido de Git y un archivo mal formado impide arrancar. Las variables del proceso prevalecen sobre el archivo, incluso si están vacías; una dirección o ruta vacía utiliza su valor por defecto. Por defecto, REST escucha en `127.0.0.1:8080`, gRPC en `127.0.0.1:50051` y SQLite guarda los datos en `control-plane.db`. Se pueden cambiar con `HTTP_ADDR`, `GRPC_ADDR` y `SQLITE_PATH`.
+1. En el control plane, configura `control-plane.env` con credenciales fuertes y distintas y ejecuta `go run ./cmd/control-plane` desde su directorio. Si ese fichero no existe, se conserva la compatibilidad con `.env`. El agente usa su propio `agent.env`. Ambos son opcionales, están excluidos de Git y un archivo mal formado impide arrancar; las variables del proceso prevalecen, incluso si están vacías. Para generar ambos con credenciales privadas de prueba, consulta [la guía local](docs/desarrollo-local.md). Por defecto, REST escucha en `127.0.0.1:8080`, gRPC en `127.0.0.1:50051` y SQLite guarda los datos en `control-plane.db`; pueden cambiarse con `HTTP_ADDR`, `GRPC_ADDR` y `SQLITE_PATH`.
 2. Para agentes remotos, pon `GRPC_ADDR` en la IP WireGuard del control plane y limita el puerto a esa red. Por defecto gRPC no añade TLS. Mantén REST en loopback o detrás de un proxy HTTPS; la API permite ejecutar workloads y debe reservarse para administradores de confianza.
 3. En el modo sin TLS, en el nodo con Docker exporta `CONTROL_PLANE_ADDR` (IP WireGuard del control plane y puerto), el mismo `JOIN_TOKEN` y `WG_IP` (IP WireGuard del nodo). Ejecuta `go run ./cmd/agent`. `DATA_DIR` guarda la identidad persistente y por defecto es `/var/lib/paas`.
 
@@ -146,7 +173,7 @@ En cada nodo Linux se necesita WireGuard en el kernel, `ip`, `iptables`, `sysctl
 - `MESH_ENABLED=true`. No se necesita `WG_IP`: el control plane la asigna.
 - Opcionalmente, `WG_PORT` y `WG_ENDPOINT_IP`, una IPv4 alcanzable por los demás nodos. Si se omite, se usa la IP de origen observada por el control plane. Configúrala expresamente si el agente conecta por loopback, mediante un proxy o si esa IP no es la correcta; en particular, suele ser necesaria para el agente situado en el propio control plane.
 
-Al activar la malla, el agente detiene y elimina sus contenedores gestionados para recrearlos en el bridge `vira-mesh`, con MTU 1420 y direcciones de su subred. Los puertos publicados se vinculan únicamente a la IP WireGuard del nodo. El estado observado de cada placement incluye `container_ip`, consultable mediante `GET /api/v1/nodes/:nodeID/placements`; estas IP de contenedor pueden cambiar al recrearlo y no existe todavía DNS entre nodos. Los contenedores del mismo host se comunican por el bridge local, sin pasar por WireGuard.
+Al activar la malla, el agente detiene y elimina sus contenedores gestionados para recrearlos en el bridge `vira-mesh`, con MTU 1420 y direcciones de su subred. Los puertos publicados se vinculan únicamente a la IP WireGuard del nodo. El estado observado de cada placement incluye `container_ip`, consultable mediante `GET /api/v1/nodes/:nodeID/placements`; estas IP de contenedor pueden cambiar al recrearlo. Los contenedores del mismo host se comunican por el bridge local, sin pasar por WireGuard. El DNS interno optativo se describe más abajo.
 
 El agente crea `vira-wg0`, rutas y reglas iptables para enviar por WireGuard el tráfico hacia los rangos de la malla y bloquear rutas alternativas; también habilita el forwarding IPv4. Las reglas permanecen si el agente se detiene, para no dejar una ruta de salida sin cifrar. Para retirar la malla, un administrador debe inspeccionar y retirar individualmente los recursos y reglas marcados `vira-infra-mesh` una vez detenidos los workloads. No se eliminan reglas ajenas. Quitar un nodo de `NODE_TOKENS` y reiniciar el control plane deja de anunciarlo a los pares cuando estos se reconectan o actualizan; no libera su asignación.
 
@@ -220,30 +247,84 @@ Si una réplica estable pasa a `unhealthy`, el agente intenta eliminar el conten
 
 ### Planificación y autoescalado experimentales
 
-Para activar la planificación automática de una aplicación, envía `autoscaling` en lugar de `replicas`:
+Por defecto, una aplicación se planifica con una réplica fija y HPA desactivado. Usa `replica_count` para configurar otro número fijo, o `autoscaling` para activar HPA:
 
 ```json
 {
   "slug": "web", "image": "nginx:1.28", "internal_port": 80,
   "health_path": "/", "cpu_millicores": 500, "memory_bytes": 67108864,
   "target_arch": "amd64",
-  "autoscaling": {"min_replicas": 2, "max_replicas": 5, "target_cpu_percent": 70}
+  "autoscaling": {"target_cpu_percent": 70, "target_memory_percent": 80}
 }
 ```
 
-El ejemplo es el cuerpo de `POST /api/v1/apps`. `target_arch` es opcional; se admiten `amd64` y `arm64`. Los límites de la política son 1–100 réplicas y 1–100 % de CPU. `desired_replicas` es de solo lectura. El modo manual o automático se fija al crear la aplicación.
+El ejemplo es el cuerpo de `POST /api/v1/apps`. `target_arch` es opcional; se admiten `amd64` y `arm64`. HPA requiere ambos objetivos de 1–100 %, y admite `min_replicas` y `max_replicas` opcionales (1 y 5 por defecto; máximo permitido 100). `desired_replicas` es de solo lectura. Para desactivar HPA, omite `autoscaling` y usa `replica_count`; no combines ambos. Se puede alternar entre réplicas fijas y HPA mediante PUT.
 
-El scheduler evalúa cada 5 s; solo asigna nodos online con métricas, capacidad, token individual en `NODE_TOKENS` y `SELF_FENCING=true` en el agente. Distribuye réplicas entre nodos cuando puede. El autoescalado requiere muestras válidas de todas las réplicas sanas y actuales; normaliza la CPU al límite `cpu_millicores` y aplica 60 s de espera entre subidas y 180 s entre bajadas. Sin capacidad, quedan menos réplicas ejecutándose que las deseadas.
+El scheduler reacciona a cambios confirmados de aplicaciones, placements y heartbeats, además de evaluar periódicamente cada 5 s como respaldo. Los cambios de estado deseado se envían a los agentes conectados sin esperar al siguiente heartbeat; la disponibilidad de métricas y salud sigue dependiendo de los heartbeats. Solo asigna nodos online con métricas, capacidad, token individual en `NODE_TOKENS` y `SELF_FENCING=true` en el agente, salvo la excepción de disponibilidad documentada más abajo. Distribuye réplicas entre nodos cuando puede. HPA necesita muestras válidas de todas las réplicas sanas y actuales; toma la mayor recomendación de CPU y memoria, normalizadas a `cpu_millicores` y `memory_bytes`, y aplica 60 s de espera entre subidas y 180 s entre bajadas. La memoria usa el working set de Docker cuando está disponible. Este algoritmo conservador no implementa todas las políticas de Kubernetes HPA. Actualiza los agentes: los antiguos no proporcionan la muestra de memoria y no se escala hasta recibirla. Sin capacidad, quedan menos réplicas ejecutándose que las deseadas.
+
+Al actualizar la base de datos, las aplicaciones existentes pasan a réplicas fijas conservando la cantidad deseada; el HPA anterior de solo CPU queda desactivado. Las asignaciones manuales existentes se incorporan al scheduler conservando sus identificadores y nodos iniciales. Haz copia de seguridad antes de actualizar.
 
 Tras 60 s sin heartbeat se intenta reasignar una réplica. El agente con self-fencing intenta detener **todos** sus contenedores gestionados al perder el control plane y antes de reconectar. Esto es **best effort**: si el agente o Docker falla, o el nodo queda aislado, pueden existir réplicas duplicadas y no es seguro para cargas que requieren exclusión estricta. El self-fencing está desactivado por defecto.
 
 Las actualizaciones automáticas conservan revisiones y secretos cifrados históricos y avanzan una réplica cada vez. Las revisiones históricas aún no se eliminan automáticamente.
+
+### DNS interno y comprobación TCP
+
+En una malla gestionada, una app puede anunciar un nombre explícito y único con `"internal_name":"postgres"`; otras apps de la malla podrán resolver `postgres.internal`. Los nombres admiten letras minúsculas, dígitos y guiones, con un máximo de 63 caracteres. No se publica ningún nombre por defecto. El catálogo incluye únicamente IP de contenedores sanos de nodos conectados; las actualizaciones dependen de los heartbeats y de la sincronización de la malla.
+
+Para activar la resolución en un agente configura `MESH_ENABLED=true` e `INTERNAL_DNS_ENABLED=true`. El agente escucha DNS UDP y TCP en el puerto 53 del gateway del bridge Docker gestionado y limita las consultas a su subred local. Necesita permiso para abrir ese puerto y un firewall que permita el tráfico desde los contenedores. Las consultas ajenas a `.internal` se reenvían a los DNS de `/etc/resolv.conf` del nodo; `INTERNAL_DNS_UPSTREAM` permite indicar una lista de IP separadas por comas. Comprueba que esos DNS sean accesibles desde el nodo. Si no se puede arrancar el resolvedor, el agente falla explícitamente. Solo los contenedores creados o sustituidos después de activar esta opción reciben la configuración DNS; no se recrean automáticamente los existentes.
+
+Las respuestas A contienen las IP sanas en orden rotatorio y TTL de 5 s. **DNS no es un balanceador por conexión**: el reparto, la caché y los reintentos dependen de cada cliente. Se conserva en memoria el último catálogo válido si se pierde la conexión con el control plane; puede contener IP obsoletas, y no sobrevive al reinicio del agente. Durante un rollout pueden fallar conexiones a direcciones cacheadas, especialmente en clientes que ignoran el TTL.
+
+Para un servicio TCP sin HTTP, usa `"health_protocol":"tcp"` y omite `health_path`. El agente considera sana la réplica tras dos conexiones TCP consecutivas y no sana tras dos fallos; una conexión aceptada no garantiza que la aplicación esté lista para realizar operaciones. El valor predeterminado sigue siendo HTTP. Actualiza los agentes antes de usar este protocolo: el scheduler solo selecciona nodos que anuncian soporte TCP. Por ejemplo, este es el cuerpo de `POST /api/v1/apps` para una imagen PostgreSQL ya configurada:
+
+```json
+{
+  "slug": "postgres", "image": "registry.example.com/postgres:16",
+  "internal_name": "postgres", "internal_port": 5432, "health_protocol": "tcp",
+  "cpu_millicores": 500, "memory_bytes": 536870912,
+  "replica_count": 1
+}
+```
+
+La preferencia predeterminada sigue siendo self-fencing. Para **priorizar disponibilidad sobre exclusión** durante una partición, configura `MESH_AVAILABILITY_MODE=true` en los agentes y `ALLOW_UNFENCED_NODES=true` en el control plane. Esto permite mantener contenedores aislados y reasignar réplicas a otros nodos; al reiniciar un agente de malla se detienen los contenedores gestionados antes de reconectar. **Puede producir réplicas duplicadas y corrupción de datos, especialmente en bases de datos y volúmenes compartidos**; no lo uses para cargas que necesiten un único escritor sin un mecanismo externo de exclusión. Las rutas públicas siguen exigiendo self-fencing. Estas opciones no proporcionan HA del control plane ni garantizan disponibilidad.
 
 ### Rutas y TLS con un proxy externo
 
 Se admite una instancia externa de **Traefik o Caddy**, seleccionada al arrancar el control plane con `ROUTE_PROXY=traefik` o `ROUTE_PROXY=caddy`. Añade `"domain":"app.example.com"` al JSON de la aplicación para publicarla. El dominio debe ser único, estar en minúsculas y no puede modificarse ni eliminarse después de activar la ruta. Los nodos de aplicaciones con dominio deben tener el agente actualizado, `SELF_FENCING=true` y un token individual.
 
 El proxy debe poder acceder a los puertos publicados de los contenedores en las IP WireGuard de los nodos. Configura el DNS del dominio hacia el proxy, abre los puertos necesarios para HTTPS y el desafío ACME, y conserva el almacenamiento de certificados del proxy. El proxy obtiene y renueva los certificados; el control plane no guarda claves TLS.
+
+#### Servicios internos y puertos TCP/UDP públicos
+
+Sin `domain` ni `public_port`, la aplicación no crea ninguna ruta pública. Con la malla y `internal_name`, los demás contenedores pueden acceder mediante `<nombre>.internal:<internal_port>`. Al crear nuevos contenedores **sin malla y sin ruta pública**, el puerto efímero se vincula ahora a `127.0.0.1`, no a todas las interfaces: cualquier acceso directo anterior desde otros equipos dejará de funcionar al recrearlos. Los contenedores ya existentes conservan sus bindings hasta ser sustituidos. Sin malla, las rutas HTTP públicas existentes siguen vinculando el puerto backend a todas las interfaces; protégelo con un firewall o utiliza la malla para evitar accesos directos al backend.
+
+`transport_protocol` admite `tcp` (predeterminado) o `udp`, para un único puerto de servicio por aplicación. UDP requiere malla gestionada y `health_port`, un puerto **TCP del contenedor** distinto de la comprobación del servicio; puede usar el mismo número que el puerto UDP. El agente comprueba ese puerto directamente en la IP del contenedor mediante HTTP o TCP según `health_protocol`. La aplicación debe escuchar en una dirección accesible desde el host, no solo en el loopback del contenedor. Un chequeo HTTP/TCP separado no verifica que UDP responda correctamente. En TCP, `health_port` también es opcional; si se omite se comprueba el puerto del servicio. El protocolo de transporte y el puerto de salud no pueden modificarse después de crear la app: para cambiarlos hay que crear otra.
+
+Para publicar TCP o UDP, configura `ROUTE_PROXY=traefik`, activa la malla y utiliza agentes actualizados con token individual y self-fencing. Añade `public_port` a la app; el par puerto/protocolo debe ser único. No se puede combinar con `domain`. Una vez activada, la ruta pública no puede cambiarse ni eliminarse sin eliminar la aplicación. La retirada y el borrado esperan a que Traefik aplique la configuración; las conexiones existentes pueden interrumpirse durante el rollout o tras el tiempo de drenado.
+
+Traefik necesita un entry point **estático** por puerto y protocolo, nombrado `vira-tcp-<puerto>` o `vira-udp-<puerto>`. Por ejemplo, además de la configuración HTTPS de la siguiente sección:
+
+```text
+--entrypoints.vira-tcp-1883.address=:1883
+--entrypoints.vira-udp-5353.address=:5353/udp
+```
+
+Reserva esos entry points para Vira, evita conflictos con otros routers y abre los puertos correspondientes en los firewalls. El control plane comprueba el entry point, router y backends en la API de Traefik antes de completar una transición; mantener la API y el proveedor HTTP accesibles es necesario para los rollouts. Caddy sigue admitiendo únicamente las rutas HTTP/HTTPS. TCP se reenvía sin terminación TLS y UDP sin cifrado: la autenticación y el cifrado son responsabilidad del servicio o de infraestructura externa.
+
+Ejemplo de cuerpo de `POST /api/v1/apps` para un servicio UDP con salud TCP:
+
+```json
+{
+  "slug": "udp-service", "image": "registry.example.com/udp-service:v1",
+  "internal_name": "udp-service", "internal_port": 5353,
+  "transport_protocol": "udp", "health_protocol": "tcp", "health_port": 8080,
+  "public_port": 5353, "cpu_millicores": 250, "memory_bytes": 268435456,
+  "replica_count": 1
+}
+```
+
+Omite `public_port` para mantenerlo interno. En los manifiestos de compilación se admiten `transport_protocol` y `health_port` en `app`; para publicar un puerto, actualiza después la aplicación mediante la API. El DNS interno devuelve IP de réplicas, no un balanceador UDP/TCP garantizado; los clientes deciden qué dirección usar.
 
 Configura `PROXY_API_URL` con la URL privada de la API de la **misma instancia** que atiende el tráfico. Solo se permite HTTP en loopback; para acceso remoto usa HTTPS y `PROXY_API_TOKEN`, a través de un frontal autenticado que proteja la API administrativa. No expongas directamente ninguna API administrativa a Internet. La coordinación no admite varias instancias de proxy o un balanceador delante de ellas.
 
@@ -328,7 +409,9 @@ Si una prueba falla, conserva la app e imprime su ID y slug para diagnóstico; r
 ---
 
 ## Fase 3: Planificador Distribuido Multi-Nodo (`internal/master/scheduler`)
-- [ ] Implementar bucle reactivo disparado por canal `reconcileCh` (buffer `1`) y ticker cada `5s`.
+- [x] Implementar bucle reactivo disparado por canal `reconcileCh` (buffer `1`) y ticker cada `5s`.
+- [x] Implementar Jobs, CronJobs y migraciones previas al rollout con estado persistente. Los Jobs independientes tienen secretos propios; las migraciones usan la imagen, configuración y secretos de la revisión. Si se pierde un nodo, la ejecución queda incierta hasta resolución manual. Los CronJobs encolan ejecuciones sin solaparlas y omiten los horarios perdidos mientras el control plane está detenido.
+  - La API, el scheduler y el worker del agente están conectados; las migraciones se crean atómicamente con la revisión y bloquean el rollout. Los Jobs requieren gRPC con TLS y tokens individuales; las migraciones requieren planificación automática. SQLite usa `synchronous=FULL`. Véase [la guía local](docs/desarrollo-local.md) para probarlos y para las precauciones de resolución manual. Hay pruebas con runtime simulado y gRPC real; queda pendiente la validación con un daemon Docker dedicado.
 - [x] **Failover best effort:** considerar nodos offline tras 15 s y reasignar tras 60 s, sujeto a capacidad y a las limitaciones de self-fencing anteriores.
 - [x] **Filtering + Scoring:** filtrar nodos incompatibles o sin capacidad y distribuir réplicas entre nodos.
 

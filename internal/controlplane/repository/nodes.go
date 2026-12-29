@@ -3,6 +3,7 @@ package repository
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"time"
 
 	"github.com/victorgomez09/vira-infra/internal/controlplane/models"
@@ -11,11 +12,12 @@ import (
 )
 
 type NodeStore struct {
-	db *sql.DB
+	db     *sql.DB
+	notify func()
 }
 
-func NewNodeStore(db *sql.DB) *NodeStore {
-	return &NodeStore{db: db}
+func NewNodeStore(db *sql.DB, notify func()) *NodeStore {
+	return &NodeStore{db: db, notify: notify}
 }
 
 func (s *NodeStore) Ping(ctx context.Context) error {
@@ -28,20 +30,38 @@ func (s *NodeStore) Handshake(ctx context.Context, h *pb.Handshake, now time.Tim
 		return err
 	}
 	defer tx.Rollback()
+	var previous int64
+	err = tx.QueryRowContext(ctx, `SELECT last_heartbeat FROM nodes WHERE node_id=?`, h.NodeId).Scan(&previous)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	lost := err == nil && now.Sub(time.UnixMilli(previous)) > JobNodeLostAfter
 	_, err = tx.ExecContext(ctx, `
-		INSERT INTO nodes (node_id, hostname, wg_ip, arch, last_heartbeat, self_fencing, route_coordination)
-		VALUES (?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO nodes (node_id, hostname, wg_ip, arch, last_heartbeat, self_fencing, route_coordination, tcp_health, l4_services, jobs, image_pull)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(node_id) DO UPDATE SET hostname=excluded.hostname, wg_ip=excluded.wg_ip,
 			arch=excluded.arch, last_heartbeat=excluded.last_heartbeat, self_fencing=excluded.self_fencing,
-			route_coordination=excluded.route_coordination, metrics=NULL`,
-		h.NodeId, h.Hostname, h.WgIp, h.Arch, now.UnixMilli(), h.SelfFencing, h.RouteCoordination)
+			route_coordination=excluded.route_coordination, tcp_health=excluded.tcp_health, l4_services=excluded.l4_services, jobs=excluded.jobs, image_pull=excluded.image_pull, metrics=NULL`,
+		h.NodeId, h.Hostname, h.WgIp, h.Arch, now.UnixMilli(), h.SelfFencing, h.RouteCoordination, h.TcpHealth, h.L4Services, h.Jobs, h.ImagePull)
 	if err != nil {
 		return err
+	}
+	if !h.Jobs || lost {
+		if _, err := tx.ExecContext(ctx, `UPDATE job_runs SET status='uncertain',updated_at=?
+			WHERE node_id=? AND status IN ('assigned','running')`, now.UnixMilli(), h.NodeId); err != nil {
+			return err
+		}
+		if !h.ImagePull {
+			if _, err := tx.ExecContext(ctx, `UPDATE job_runs SET status='uncertain',updated_at=?
+				WHERE node_id=? AND status IN ('assigned','running') AND json_extract(spec,'$.pull_image')=1`, now.UnixMilli(), h.NodeId); err != nil {
+				return err
+			}
+		}
 	}
 	if _, err := tx.ExecContext(ctx, `UPDATE placements SET status=NULL WHERE node_id=?`, h.NodeId); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitAndNotify(tx, s.notify)
 }
 
 func (s *NodeStore) Heartbeat(ctx context.Context, nodeID string, h *pb.Heartbeat, now time.Time) error {
@@ -80,7 +100,7 @@ func (s *NodeStore) Heartbeat(ctx context.Context, nodeID string, h *pb.Heartbea
 			return err
 		}
 	}
-	return tx.Commit()
+	return commitAndNotify(tx, s.notify)
 }
 
 func (s *NodeStore) Nodes(ctx context.Context) ([]models.Node, error) {

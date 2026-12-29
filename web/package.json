@@ -4,6 +4,7 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
+    "dev": "vite --host 127.0.0.1 --strictPort",
     "build": "vite build",
     "check": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json"
   },

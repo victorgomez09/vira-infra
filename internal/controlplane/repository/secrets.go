@@ -11,7 +11,10 @@ import (
 func CheckSecrets(ctx context.Context, db *sql.DB, decrypt func(string, models.EncryptedSecret) ([]byte, error)) error {
 	rows, err := db.QueryContext(ctx, `
 		SELECT app_id, filename, mount_path, ciphertext FROM app_secrets
-		UNION ALL SELECT app_id, filename, mount_path, ciphertext FROM app_revision_secrets`)
+		UNION ALL SELECT app_id, filename, mount_path, ciphertext FROM app_revision_secrets
+		UNION ALL SELECT j.secret_owner, s.filename, s.mount_path, s.ciphertext
+		          FROM job_run_secrets s JOIN job_runs j ON j.run_id=s.run_id
+		UNION ALL SELECT 'cron:' || cron_id, filename, mount_path, ciphertext FROM cron_job_secrets`)
 	if err != nil {
 		return err
 	}
@@ -24,7 +27,7 @@ func CheckSecrets(ctx context.Context, db *sql.DB, decrypt func(string, models.E
 		}
 		content, err := decrypt(appID, secret)
 		if err != nil {
-			return fmt.Errorf("cannot decrypt stored application secrets: %w", err)
+			return fmt.Errorf("cannot decrypt stored secrets: %w", err)
 		}
 		clear(content)
 	}

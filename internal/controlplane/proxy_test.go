@@ -30,7 +30,7 @@ func TestCaddyRoutingHandoffRollbackAndDeletion(t *testing.T) {
 	}
 	input := scheduledAppInput()
 	input.Domain = "app.example.com"
-	input.Autoscaling = &models.Autoscaling{MinReplicas: 1, MaxReplicas: 2, TargetCPUPercent: 50}
+	input.Autoscaling = &models.Autoscaling{MinReplicas: 1, MaxReplicas: 2, TargetCPUPercent: 50, TargetMemoryPercent: 80}
 	service := services.NewApps(store, secrets)
 	app, err := service.Create(ctx, input)
 	if err != nil {

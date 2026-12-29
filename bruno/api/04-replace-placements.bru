@@ -1,0 +1,35 @@
+meta {
+  name: Sustituir placements manuales
+  type: http
+  seq: 4
+}
+
+put {
+  url: {{api_url}}/api/v1/nodes/{{node_id}}/placements
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "placements": [
+      {
+        "placement_id": "manual-demo",
+        "app_id": "manual-app",
+        "spec": {
+          "app_slug": "manual-demo",
+          "image": "nginx:alpine",
+          "config_version": 1,
+          "internal_port": 80,
+          "cpu_millicores": 100,
+          "memory_bytes": "67108864"
+        }
+      }
+    ]
+  }
+}

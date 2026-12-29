@@ -1,0 +1,64 @@
+meta {
+  name: Actualizar aplicación
+  type: http
+  seq: 8
+}
+
+put {
+  url: {{api_url}}/api/v1/apps/{{app_id}}
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "slug": "demo",
+    "image": "nginx:alpine",
+    "internal_port": 80,
+    "health_path": "/",
+    "health_protocol": "http",
+    "health_port": 0,
+    "transport_protocol": "tcp",
+    "public_port": 0,
+    "internal_name": "demo",
+    "domain": "",
+    "cpu_millicores": 100,
+    "memory_bytes": 67108864,
+    "target_arch": "amd64",
+    "pull_image": false,
+    "env_vars": {
+      "APP_ENV": "development"
+    },
+    "volumes": [
+      {
+        "name": "demo-data",
+        "container_path": "/data",
+        "read_only": false
+      }
+    ],
+    "replica_count": 2
+  }
+}
+
+docs {
+  PUT sustituye la configuración completa. Consulta primero la aplicación y adapta todos los valores; los campos opcionales omitidos se eliminan. Conserva volumes y migration_command si la aplicación los necesita. Esta petición crea una nueva revisión y puede iniciar un rollout y una migración.
+  
+  Esta petición usa image de Docker Hub. Para configurar una fuente en lugar de image, usa la petición Actualizar aplicación desde fuente. El control plane genera el destino del registry.
+  
+  Los volúmenes requieren GlusterFS montado en SHARED_STORAGE_ROOT de cada agente. El ejemplo reemplaza la lista de volúmenes: conserva los existentes si la aplicación los necesita. migration_command es opcional; si se configura, cada revisión con imagen encola una migración antes del rollout.
+  
+  replica_count fija el número de réplicas sin HPA. Para habilitar HPA usa la petición Actualizar autoscaling. Las migraciones requieren planificación automática y TLS gRPC con tokens individuales, pero no requieren HPA.
+  
+  El scheduler reconcilia el número deseado tras el PUT sin esperar a un despliegue forzado; si ya hay una réplica y se solicitan dos, asigna otra cuando haya capacidad y ninguna migración bloquee el rollout.
+  
+  health_port 0 usa el puerto interno. El protocolo de transporte y health_port no pueden cambiarse después de crear la aplicación; una ruta pública ya configurada tampoco puede cambiarse ni eliminarse. public_port distinto de 0 requiere Traefik. domain y public_port son excluyentes.
+  
+  Al omitir secrets y secret_changes se conservan los secretos existentes. Usa secret_changes para añadir, reemplazar o borrar secretos sin sustituir toda la lista; no incluyas credenciales reales en la colección.
+  
+  La actualización no construye una imagen. Para construirla, utiliza después la petición Construir despliegue.
+}

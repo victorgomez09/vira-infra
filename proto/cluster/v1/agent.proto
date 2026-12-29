@@ -28,8 +28,14 @@ message MeshState {
   string node_pool = 3;
   string container_pool = 4;
   repeated MeshPeer peers = 5;
+  repeated InternalService services = 6;
+  bool service_catalog = 7;
 }
 
+message InternalService {
+  string name = 1;
+  repeated string addresses = 2;
+}
 // Mensajes del Worker Agent hacia el Control Plane
 message AgentToControl {
     oneof payload {
@@ -47,6 +53,10 @@ message Handshake {
   string arch = 5;  // Arquitectura del nodo (amd64, arm64)
   bool self_fencing = 6; // El agente detiene sus contenedores al perder el control plane
   bool route_coordination = 7;
+  bool tcp_health = 8;
+  bool l4_services = 9;
+  bool jobs = 10;
+  bool image_pull = 11;
 }
 
 message Heartbeat {

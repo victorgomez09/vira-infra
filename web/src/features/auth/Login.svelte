@@ -1,7 +1,8 @@
 <script lang="ts">
-  let { onlogin, error, loading }: {
+  let { onlogin, error, notice, loading }: {
     onlogin: (username: string, password: string) => Promise<void>;
     error: string;
+    notice: string;
     loading: boolean;
   } = $props();
   let username = $state('');
@@ -23,6 +24,7 @@
       <h1 class="card-title text-2xl">Vira</h1>
       <p>Acceso al panel local del clúster</p>
       {#if error}<div class="alert alert-error" role="alert">{error}</div>{/if}
+      {#if notice}<div class="alert alert-success" role="status">{notice}</div>{/if}
       <form onsubmit={submit} class="space-y-4">
         <label class="block">
           <span class="label-text">Usuario</span>

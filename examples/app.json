@@ -1,0 +1,14 @@
+{
+  "slug": "example-app",
+  "build": {
+    "repository": "https://github.com/example/app.git",
+    "path": "backend"
+  },
+  "internal_port": 8080,
+  "health_path": "/",
+  "cpu_millicores": 250,
+  "memory_bytes": 268435456,
+  "target_arch": "amd64",
+  "env_vars": {},
+  "replica_count": 1
+}

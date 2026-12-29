@@ -1,0 +1,26 @@
+meta {
+  name: Crear Job independiente
+  type: http
+  seq: 15
+}
+
+post {
+  url: {{api_url}}/api/v1/job-runs
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "image": "alpine:3",
+    "command": ["sh", "-c", "echo job terminado"],
+    "cpu_millicores": 100,
+    "memory_bytes": 67108864,
+    "secrets": []
+  }
+}

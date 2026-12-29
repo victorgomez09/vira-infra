@@ -1,0 +1,38 @@
+meta {
+  name: Crear aplicación desde dashboard
+  type: http
+  seq: 11
+}
+
+post {
+  url: {{dashboard_url}}/api/apps
+  body: json
+  auth: none
+}
+
+headers {
+  Origin: {{dashboard_url}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "slug": "demo-dashboard",
+    "image": "nginx:alpine",
+    "internal_port": 80,
+    "health_path": "/",
+    "cpu_millicores": 100,
+    "memory_bytes": 67108864,
+    "target_arch": "amd64",
+    "build": {
+      "repository": "https://github.com/example/app.git",
+      "path": "backend",
+      "image": "registry.example.com/project/app"
+    },
+    "autoscaling": {
+      "min_replicas": 1,
+      "max_replicas": 1,
+      "target_cpu_percent": 80
+    }
+  }
+}

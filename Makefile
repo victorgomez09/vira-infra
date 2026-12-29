@@ -1,4 +1,13 @@
-.PHONY: proto build-agent-arm64 build-agent-amd64 build-master web-build
+.PHONY: dev dev-control-plane setup-local proto build-agent-arm64 build-agent-amd64 build-master web-build
+
+setup-local:
+	bash ./scripts/setup-local.sh
+
+dev:
+	bash ./scripts/dev.sh
+
+dev-control-plane:
+	bash ./scripts/dev-control-plane.sh
 
 web-build:
 	npm ci --prefix web

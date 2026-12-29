@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/victorgomez09/vira-infra/internal/agent/gluster"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 )
 
@@ -69,8 +70,21 @@ func TestPrepareGlusterVolumeRejectsSymlinkedAppDirectory(t *testing.T) {
 
 func TestIsGlusterMountUnescapesMountPoint(t *testing.T) {
 	mountInfo := "36 25 0:32 / /srv/shared\\040data rw,relatime - fuse.glusterfs server:/vol rw"
-	if !isGlusterMount(mountInfo, "/srv/shared data") {
+	if !gluster.IsMounted(mountInfo, "/srv/shared data") {
 		t.Fatal("escaped GlusterFS mountpoint was not recognized")
+	}
+}
+
+func TestPrepareLocalSharedStorageCreatesDirectories(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "shared")
+	dir, err := prepareGlusterVolumeWithMode(root, "app-1", &pb.VolumeMount{
+		VolumeName: "demo-data", ContainerPath: "/data",
+	}, "", true)
+	if err != nil {
+		t.Fatalf("local shared storage failed: %v", err)
+	}
+	if dir != filepath.Join(root, "app-1", "demo-data") {
+		t.Fatalf("unexpected volume dir: %s", dir)
 	}
 }
 

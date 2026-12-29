@@ -1,0 +1,47 @@
+meta {
+  name: Actualizar aplicación desde fuente
+  type: http
+  seq: 25
+}
+
+put {
+  url: {{api_url}}/api/v1/apps/{{app_id}}
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "slug": "source-demo",
+    "build": {
+      "repository": "https://github.com/example/app.git",
+      "branch": "main",
+      "path": "backend"
+    },
+    "internal_port": 8080,
+    "health_path": "/",
+    "cpu_millicores": 250,
+    "memory_bytes": 268435456,
+    "target_arch": "amd64",
+    "volumes": [
+      {
+        "name": "source-data",
+        "container_path": "/data",
+        "read_only": false
+      }
+    ],
+    "replica_count": 1
+  }
+}
+
+docs {
+  PUT sustituye la configuración completa. Adapta todos los campos a la aplicación existente antes de enviar.
+  No incluyas image ni el build.image devuelto por GET: el destino lo gestiona el control plane.
+  Cambiar la configuración no construye una imagen; usa el endpoint de despliegues. Para una construcción nueva usa build true.
+  El volumen requiere GlusterFS montado en SHARED_STORAGE_ROOT de cada agente. PUT reemplaza la lista de volúmenes; conserva los existentes si la aplicación los necesita.
+}

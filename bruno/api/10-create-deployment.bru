@@ -1,0 +1,22 @@
+meta {
+  name: Redesplegar imagen de aplicación
+  type: http
+  seq: 10
+}
+
+post {
+  url: {{api_url}}/api/v1/deployments
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "app_id": "{{app_id}}"
+  }
+}

@@ -1,0 +1,47 @@
+meta {
+  name: Actualizar autoscaling de aplicación
+  type: http
+  seq: 26
+}
+
+put {
+  url: {{api_url}}/api/v1/apps/{{app_id}}
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "slug": "demo",
+    "image": "nginx:alpine",
+    "internal_port": 80,
+    "health_path": "/",
+    "cpu_millicores": 100,
+    "memory_bytes": 67108864,
+    "target_arch": "amd64",
+    "volumes": [
+      {
+        "name": "demo-data",
+        "container_path": "/data",
+        "read_only": false
+      }
+    ],
+    "autoscaling": {
+      "enabled": true,
+      "target_cpu_percent": 70,
+      "target_memory_percent": 80
+    }
+  }
+}
+
+docs {
+  PUT sustituye la configuración completa. Adapta todos los campos y volúmenes a la aplicación existente.
+  Con HPA activo se requieren ambos objetivos. min_replicas es opcional y vale 1; max_replicas es opcional y vale 5.
+  Para desactivarlo omite autoscaling y envía replica_count con el número fijo deseado.
+  El volumen del ejemplo requiere GlusterFS montado en SHARED_STORAGE_ROOT de cada agente.
+}

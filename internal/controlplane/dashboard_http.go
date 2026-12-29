@@ -32,10 +32,13 @@ func (s *Server) DashboardRouter(store *Store) http.Handler {
 	d := &dashboard{store: store, hashes: make(chan struct{}, 2), probes: make(chan struct{}, 1)}
 	r := gin.New()
 	r.Use(gin.Recovery(), d.localOnly)
+	r.GET("/api/setup", d.setupStatus)
+	r.POST("/api/setup", d.registerInitialAdmin)
 	r.POST("/api/login", d.login)
 	r.POST("/api/logout", d.authorize, d.logout)
 	r.GET("/api/session", d.authorize, d.session)
 	api := r.Group("/api", d.authorize)
+	api.POST("/users", d.admin, d.createUser)
 	api.GET("/nodes", s.listNodes)
 	api.GET("/nodes/:nodeID/placements", s.getPlacements)
 	api.POST("/nodes/ssh-probe", d.admin, s.probeNodeSSH(d))
@@ -50,6 +53,67 @@ func (s *Server) DashboardRouter(store *Store) http.Handler {
 	}
 	r.NoRoute(gin.WrapH(http.FileServer(http.FS(assets))))
 	return r
+}
+
+func (d *dashboard) setupStatus(c *gin.Context) {
+	required, err := d.store.dashboardSetupRequired(c.Request.Context())
+	if err != nil {
+		log.Printf("dashboard setup status: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "setup status unavailable"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"required": required})
+}
+
+func (d *dashboard) registerInitialAdmin(c *gin.Context) {
+	d.registerUser(c, true)
+}
+
+func (d *dashboard) createUser(c *gin.Context) {
+	d.registerUser(c, false)
+}
+
+func (d *dashboard) registerUser(c *gin.Context, initial bool) {
+	mediaType, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
+	if err != nil || mediaType != "application/json" {
+		c.JSON(http.StatusUnsupportedMediaType, gin.H{"error": "expected JSON"})
+		return
+	}
+	var body struct {
+		Username string `json:"username"`
+		Password string `json:"password"`
+		Role     string `json:"role"`
+	}
+	decoder := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&body); err != nil || decoder.Decode(new(json.RawMessage)) != io.EOF ||
+		!dashboardUsername.MatchString(body.Username) || len(body.Password) < 12 || len(body.Password) > 1024 ||
+		(initial && body.Role != "") || (!initial && body.Role != "admin" && body.Role != "viewer") {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid user registration"})
+		return
+	}
+	if initial {
+		body.Role = "admin"
+	}
+	select {
+	case d.hashes <- struct{}{}:
+		defer func() { <-d.hashes }()
+	default:
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "registration busy, try again"})
+		return
+	}
+	err = d.store.createDashboardUser(c.Request.Context(), body.Username, body.Role, []byte(body.Password), initial)
+	switch {
+	case errors.Is(err, errDashboardSetupComplete):
+		c.JSON(http.StatusConflict, gin.H{"error": "dashboard setup already complete"})
+	case errors.Is(err, errDashboardUserExists):
+		c.JSON(http.StatusConflict, gin.H{"error": "dashboard user already exists"})
+	case err != nil:
+		log.Printf("dashboard registration: %v", err)
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "registration unavailable"})
+	default:
+		c.JSON(http.StatusCreated, gin.H{"username": body.Username, "role": body.Role})
+	}
 }
 
 func (s *Server) probeNodeSSH(d *dashboard) gin.HandlerFunc {

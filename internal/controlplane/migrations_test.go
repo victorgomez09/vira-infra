@@ -17,6 +17,7 @@ func TestMigrationsUpgradeExistingUnversionedSQLite(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+
 	defer legacy.Close()
 	schema, err := migrations.FS.ReadFile("001_baseline.sql")
 	if err != nil {
@@ -52,11 +53,73 @@ func TestMigrationsUpgradeExistingUnversionedSQLite(t *testing.T) {
 			t.Fatalf("migration did not preserve the old assignment: %s", protojson.Format(view))
 		}
 		var applied int
-		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != 6 {
-			t.Fatalf("expected six migrations applied once each, got %d: %v", applied, err)
+		if err := store.db.QueryRowContext(ctx, `SELECT count(*) FROM schema_migrations`).Scan(&applied); err != nil || applied != 16 {
+			t.Fatalf("expected sixteen migrations applied once each, got %d: %v", applied, err)
 		}
 		if err := store.Close(); err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestDeploymentHistoryMigrationBackfillsPublishedBuilds(t *testing.T) {
+	ctx := t.Context()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "v13.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE schema_migrations (version TEXT PRIMARY KEY NOT NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	files, err := migrations.FS.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range files {
+		if file.Name() >= "014_" {
+			break
+		}
+		script, err := migrations.FS.ReadFile(file.Name())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, string(script)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `INSERT INTO schema_migrations (version) VALUES (?)`, file.Name()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows := []struct {
+		id, status, artifact, failure string
+		wantPublished                 bool
+	}{
+		{"published", "published", "image:v1", "", true},
+		{"succeeded", "succeeded", "image:v2", "", true},
+		{"apply-failed", "failed", "image:v3", "could not apply application: conflict", true},
+		{"build-failed", "failed", "image:v4", "build failed", false},
+		{"no-artifact", "failed", "", "could not apply application: conflict", false},
+	}
+	for _, row := range rows {
+		if _, err := db.ExecContext(ctx, `INSERT INTO builds
+			(build_id,slug,manifest,repository,revision,image,registry,arch,status,error,created_at,artifact)
+			VALUES (?,?, '{}','','','','','',?,?,123,?)`,
+			row.id, row.id, row.status, row.failure, row.artifact); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := migrations.Migrate(ctx, db); err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range rows {
+		var requested bool
+		var published sql.NullInt64
+		if err := db.QueryRowContext(ctx, `SELECT build_requested,published_at FROM builds WHERE build_id=?`, row.id).Scan(&requested, &published); err != nil {
+			t.Fatal(err)
+		}
+		if !requested || published.Valid != row.wantPublished || (published.Valid && published.Int64 != 123) {
+			t.Errorf("%s: requested=%t published=%v", row.id, requested, published)
 		}
 	}
 }

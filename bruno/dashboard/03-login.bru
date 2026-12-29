@@ -1,0 +1,23 @@
+meta {
+  name: Iniciar sesión
+  type: http
+  seq: 3
+}
+
+post {
+  url: {{dashboard_url}}/api/login
+  body: json
+  auth: none
+}
+
+headers {
+  Origin: {{dashboard_url}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "username": "{{dashboard_user}}",
+    "password": "{{dashboard_password}}"
+  }
+}

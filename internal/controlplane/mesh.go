@@ -104,6 +104,12 @@ func (s *Server) RefreshMesh(ctx context.Context, req *pb.MeshRegistration) (*pb
 		log.Printf("register mesh node %q: %v", req.NodeId, err)
 		return nil, status.Error(codes.Internal, "mesh registration failed")
 	}
+	state.Services, err = s.internalServices(ctx)
+	if err != nil {
+		log.Printf("read internal services: %v", err)
+		return nil, status.Error(codes.Internal, "internal service catalog unavailable")
+	}
+	state.ServiceCatalog = true
 	peers := state.Peers[:0]
 	for _, peer := range state.Peers {
 		if s.secrets.HasNodeToken(peer.NodeId) {

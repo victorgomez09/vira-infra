@@ -30,6 +30,10 @@ message PlacementSpec {
     string route_rejected_container_id = 13;
     string route_approved_request_id = 14;
     string route_rejected_request_id = 15;
+    string health_protocol = 16;
+    string transport_protocol = 17;
+    uint32 health_port = 18;
+    bool pull_image = 19;
 }
 
 message PlacementStatus {
@@ -48,6 +52,8 @@ message PlacementStatus {
     string ready_request_id = 13;
     string rollback_request_id = 14;
     string container_ip = 15; // IP del contenedor en la red gestionada, si existe
+    uint64 memory_bytes = 16;
+    bool memory_sample_valid = 17;
 }
 
 message BackendStatus {
@@ -55,6 +61,7 @@ message BackendStatus {
     uint32 config_version = 2;
     uint32 host_port = 3;
     string health_status = 4;
+    string container_ip = 5;
 }
 
 message SecretFile {

@@ -1,0 +1,15 @@
+meta {
+  name: Listar ejecuciones de CronJob
+  type: http
+  seq: 20
+}
+
+get {
+  url: {{api_url}}/api/v1/job-runs?cron_id={{cron_id}}&limit=50&offset=0
+  body: none
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+}

@@ -16,9 +16,12 @@ const (
 )
 
 type Target struct {
-	PlacementId string
-	HostPort    uint32
-	HealthPath  string
+	PlacementId    string
+	HostPort       uint32
+	HealthPath     string
+	HealthProtocol string
+	ProbeHost      string
+	ProbePort      uint32
 }
 
 type record struct {
@@ -123,17 +126,33 @@ func (p *Prober) Start(ctx context.Context, interval time.Duration) {
 
 func (p *Prober) probe(rec *record) {
 	target := rec.target
-	url := "http://" + net.JoinHostPort(p.host, strconv.FormatUint(uint64(target.HostPort), 10)) + target.HealthPath
-	resp, err := p.client.Get(url)
-	if resp != nil {
-		defer resp.Body.Close()
+	host, port := p.host, target.HostPort
+	if target.ProbePort != 0 {
+		host, port = target.ProbeHost, target.ProbePort
+	}
+	address := net.JoinHostPort(host, strconv.FormatUint(uint64(port), 10))
+	healthy := false
+	if host == "" {
+		healthy = false
+	} else if target.HealthProtocol == "tcp" {
+		conn, err := net.DialTimeout("tcp", address, 2*time.Second)
+		if err == nil {
+			healthy = true
+			_ = conn.Close()
+		}
+	} else if target.HealthProtocol == "" || target.HealthProtocol == "http" {
+		resp, err := p.client.Get("http://" + address + target.HealthPath)
+		if resp != nil {
+			defer resp.Body.Close()
+			healthy = err == nil && resp.StatusCode == http.StatusOK
+		}
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.records[targetKey{target.PlacementId, target.HostPort}] != rec {
 		return
 	}
-	if err != nil || resp.StatusCode != http.StatusOK {
+	if !healthy {
 		rec.consecutiveFails++
 		rec.consecutiveOk = 0
 		if rec.consecutiveFails >= 2 {

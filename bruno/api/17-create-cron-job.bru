@@ -1,0 +1,27 @@
+meta {
+  name: Crear CronJob
+  type: http
+  seq: 17
+}
+
+post {
+  url: {{api_url}}/api/v1/cron-jobs
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "schedule": "* * * * *",
+    "image": "alpine:3",
+    "command": ["sh", "-c", "echo tarea programada"],
+    "cpu_millicores": 100,
+    "memory_bytes": 67108864,
+    "secrets": []
+  }
+}

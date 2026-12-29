@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/victorgomez09/vira-infra/internal/controlplane/models"
 	"github.com/victorgomez09/vira-infra/internal/controlplane/validation"
 	pb "github.com/victorgomez09/vira-infra/pkg/pb/cluster/v1"
 	"google.golang.org/protobuf/encoding/protojson"
@@ -35,6 +36,17 @@ func (s *Server) Router() http.Handler {
 	api.PUT("/nodes/:nodeID/placements", s.putPlacements)
 	api.GET("/apps", s.listApps)
 	api.POST("/apps", s.createApp)
+	api.POST("/deployments", s.createDeployment)
+	api.GET("/deployments", s.listDeployments)
+	api.GET("/deployments/:buildID", s.getDeployment)
+	api.POST("/job-runs", s.createJobRun)
+	api.GET("/job-runs", s.listJobRuns)
+	api.GET("/job-runs/:runID", s.getJobRun)
+	api.POST("/job-runs/:runID/resolve", s.resolveJobRun)
+	api.POST("/cron-jobs", s.createCronJob)
+	api.GET("/cron-jobs", s.listCronJobs)
+	api.GET("/cron-jobs/:cronID", s.getCronJob)
+	api.DELETE("/cron-jobs/:cronID", s.deleteCronJob)
 	api.GET("/apps/:appID", s.getApp)
 	api.PUT("/apps/:appID", s.updateApp)
 	api.DELETE("/apps/:appID", s.deleteApp)
@@ -121,7 +133,7 @@ func apiError(c *gin.Context, err error) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 	case errors.Is(err, errAppNotFound):
 		c.JSON(http.StatusNotFound, gin.H{"error": errAppNotFound.Error()})
-	case errors.Is(err, errSlugTaken), errors.Is(err, errDomainTaken), errors.Is(err, errRouteNode), errors.Is(err, errRouteChange), errors.Is(err, errAppDeleting), errors.Is(err, errSecretNode), errors.Is(err, errSchedulingMode):
+	case errors.Is(err, errSlugTaken), errors.Is(err, models.ErrAppVersionConflict), errors.Is(err, models.ErrInternalNameTaken), errors.Is(err, errDomainTaken), errors.Is(err, models.ErrPublicPortTaken), errors.Is(err, models.ErrTransportChange), errors.Is(err, models.ErrL4Node), errors.Is(err, errRouteNode), errors.Is(err, errRouteChange), errors.Is(err, errAppDeleting), errors.Is(err, models.ErrAppMigrationActive), errors.Is(err, errSecretNode), errors.Is(err, errSchedulingMode):
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 	case errors.Is(err, errSecretsUnavailable):
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": errSecretsUnavailable.Error()})

@@ -1,0 +1,11 @@
+meta {
+  name: Consultar placements del dashboard
+  type: http
+  seq: 7
+}
+
+get {
+  url: {{dashboard_url}}/api/nodes/{{node_id}}/placements
+  body: none
+  auth: none
+}

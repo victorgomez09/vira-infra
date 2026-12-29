@@ -1,0 +1,28 @@
+meta {
+  name: Resolver ejecución incierta o confirmar migración fallida
+  type: http
+  seq: 13
+}
+
+post {
+  url: {{api_url}}/api/v1/job-runs/{{run_id}}/resolve
+  body: json
+  auth: none
+}
+
+headers {
+  Authorization: Bearer {{api_token}}
+  Content-Type: application/json
+}
+
+body:json {
+  {
+    "exit_code": 0,
+    "explanation": "Verificado manualmente en el nodo original",
+    "confirmed": true
+  }
+
+  docs {
+    Antes de resolver una ejecución incierta, verifica el resultado y aísla el nodo original. Esta petición no detiene procesos. Una migración fallida solo puede confirmarse como exitosa tras verificarla o corregirla externamente.
+  }
+}
