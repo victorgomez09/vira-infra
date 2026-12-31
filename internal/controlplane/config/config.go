@@ -32,6 +32,9 @@ type Config struct {
 	TraefikProviderToken string
 	TraefikCertResolver  string
 	TraefikEntryPoint    string
+	TraefikHTTPEntryPoint string
+	TraefikInsecureHTTP  string
+	TraefikLocalAllowedCIDRs string
 	CaddyServerID        string
 }
 
@@ -97,6 +100,9 @@ func fromValues(values map[string]string, lookup func(string) (string, bool)) Co
 		TraefikProviderToken: get("TRAEFIK_PROVIDER_TOKEN", ""),
 		TraefikCertResolver:  get("TRAEFIK_CERT_RESOLVER", ""),
 		TraefikEntryPoint:    get("TRAEFIK_ENTRYPOINT", "websecure"),
+		TraefikHTTPEntryPoint: get("TRAEFIK_HTTP_ENTRYPOINT", "web"),
+		TraefikInsecureHTTP:  get("TRAEFIK_INSECURE_HTTP", "false"),
+		TraefikLocalAllowedCIDRs: get("TRAEFIK_LOCAL_ALLOWED_CIDRS", ""),
 		CaddyServerID:        get("CADDY_SERVER_ID", "vira-ingress"),
 	}
 }

@@ -15,7 +15,7 @@ var (
 	ErrTransportChange    = errors.New("transport and health port cannot change after creation")
 	ErrL4Node             = errors.New("node does not support L4 services")
 	ErrRouteNode          = errors.New("node does not support route coordination and self-fencing")
-	ErrRouteChange        = errors.New("public route cannot be changed after routing is enabled")
+	ErrRouteChange        = errors.New("public route cannot be removed or public port changed after routing is enabled")
 	ErrAppDeleting        = errors.New("application deletion is in progress")
 	ErrAppMigrationActive = errors.New("application has an active or uncertain migration")
 	ErrPlacementTaken     = errors.New("placement ID is already in use")

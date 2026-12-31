@@ -1,11 +1,13 @@
 package repository
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"time"
 	"uuid"
 
@@ -33,7 +35,7 @@ type Reader interface {
 
 func ReadApps(ctx context.Context, db Reader, id string) ([]models.App, error) {
 	rows, err := db.QueryContext(ctx, `
-		SELECT a.app_id, a.config, a.config_version,
+		SELECT a.app_id, a.config, a.config_version, a.runtime_version,
 			(SELECT json_group_array(json_object('placement_id', p.placement_id, 'node_id', p.node_id) ORDER BY p.placement_id)
 				FROM (SELECT placement_id,node_id FROM placements WHERE managed_app_id=a.app_id
 					UNION ALL SELECT placement_id,node_id FROM pending_app_replicas WHERE app_id=a.app_id) p),
@@ -54,7 +56,7 @@ func ReadApps(ctx context.Context, db Reader, id string) ([]models.App, error) {
 	for rows.Next() {
 		var app models.App
 		var config, replicas, secrets, scaling []byte
-		if err := rows.Scan(&app.ID, &config, &app.ConfigVersion, &replicas, &secrets, &scaling, &app.Deleting); err != nil {
+		if err := rows.Scan(&app.ID, &config, &app.ConfigVersion, &app.RuntimeVersion, &replicas, &secrets, &scaling, &app.Deleting); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal(config, &app.AppConfig); err != nil {
@@ -146,6 +148,7 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 			return models.App{}, models.ErrL4Node
 		}
 	}
+	domainOnly := false
 	if !change.Create {
 		var exists bool
 		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM apps WHERE app_id=?)`, app.ID).Scan(&exists); err != nil {
@@ -167,7 +170,7 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		if deleting {
 			return models.App{}, models.ErrAppDeleting
 		}
-		if (old.Domain != "" && old.Domain != app.Domain) || (old.PublicPort != 0 && old.PublicPort != app.PublicPort) {
+		if (old.Domain != "" && app.Domain == "") || (old.PublicPort != 0 && old.PublicPort != app.PublicPort) {
 			return models.App{}, models.ErrRouteChange
 		}
 		oldProtocol, newProtocol := old.TransportProtocol, app.TransportProtocol
@@ -187,6 +190,25 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		if automatic != (app.Autoscaling != nil) {
 			return models.App{}, models.ErrSchedulingMode
 		}
+		if old.Domain != "" && app.Domain != "" && old.Domain != app.Domain &&
+			change.Secrets == nil && (change.SecretChanges == nil ||
+				len(change.SecretChanges.Upsert) == 0 && len(change.SecretChanges.Delete) == 0) && change.DeploymentID == "" {
+			old.Domain = app.Domain
+			comparableConfig, err := json.Marshal(old)
+			if err != nil {
+				return models.App{}, err
+			}
+			if bytes.Equal(comparableConfig, config) {
+				current, err := ReadApps(ctx, tx, app.ID)
+				if err != nil {
+					return models.App{}, err
+				}
+				if len(current) != 1 {
+					return models.App{}, models.ErrAppNotFound
+				}
+				domainOnly = sameScheduling(current[0], app)
+			}
+		}
 	}
 
 	if change.Create {
@@ -195,16 +217,16 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 	} else {
 		if change.ExpectedVersion != nil {
 			err = tx.QueryRowContext(ctx, `
-			UPDATE apps SET slug=?, config=?, config_version=config_version+1
+			UPDATE apps SET slug=?, config=?, runtime_version=CASE WHEN ? THEN runtime_version ELSE config_version+1 END, config_version=config_version+1
 			WHERE app_id=? AND config_version=? RETURNING config_version`,
-				app.Slug, config, app.ID, *change.ExpectedVersion).Scan(&app.ConfigVersion)
+				app.Slug, config, domainOnly, app.ID, *change.ExpectedVersion).Scan(&app.ConfigVersion)
 			if errors.Is(err, sql.ErrNoRows) {
 				return models.App{}, models.ErrAppVersionConflict
 			}
 		} else {
 			err = tx.QueryRowContext(ctx, `
-			UPDATE apps SET slug=?, config=?, config_version=config_version+1 WHERE app_id=? RETURNING config_version`,
-				app.Slug, config, app.ID).Scan(&app.ConfigVersion)
+			UPDATE apps SET slug=?, config=?, runtime_version=CASE WHEN ? THEN runtime_version ELSE config_version+1 END, config_version=config_version+1 WHERE app_id=? RETURNING config_version`,
+				app.Slug, config, domainOnly, app.ID).Scan(&app.ConfigVersion)
 		}
 	}
 	if err != nil {
@@ -217,6 +239,16 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		default:
 			return models.App{}, err
 		}
+	}
+	if domainOnly {
+		apps, err := ReadApps(ctx, tx, app.ID)
+		if err != nil {
+			return models.App{}, err
+		}
+		if len(apps) != 1 {
+			return models.App{}, fmt.Errorf("app %q missing after write", app.ID)
+		}
+		return apps[0], commitAndNotify(tx, s.notify)
 	}
 	if change.Secrets != nil {
 		if err := ReplaceSecrets(ctx, tx, app.ID, *change.Secrets); err != nil {
@@ -278,6 +310,29 @@ func (s *AppStore) SaveApp(ctx context.Context, change models.AppMutation) (mode
 		return models.App{}, fmt.Errorf("app %q missing after write", app.ID)
 	}
 	return apps[0], commitAndNotify(tx, s.notify)
+}
+
+func sameScheduling(current, next models.App) bool {
+	if current.Autoscaling == nil || next.Autoscaling == nil {
+		if current.Autoscaling != nil || next.Autoscaling != nil || len(current.Replicas) != len(next.Replicas) {
+			return false
+		}
+		replicas := make(map[models.Placement]bool, len(current.Replicas))
+		for _, replica := range current.Replicas {
+			replicas[replica] = true
+		}
+		for _, replica := range next.Replicas {
+			if !replicas[replica] {
+				return false
+			}
+		}
+		return true
+	}
+	a, b := *current.Autoscaling, *next.Autoscaling
+	a.DesiredReplicas, b.DesiredReplicas = 0, 0
+	aEnabled, bEnabled := a.IsEnabled(), b.IsEnabled()
+	a.Enabled, b.Enabled = &aEnabled, &bEnabled
+	return reflect.DeepEqual(a, b) && (aEnabled || current.ReplicaCount == next.ReplicaCount)
 }
 
 func saveScheduledApp(ctx context.Context, tx *sql.Tx, app models.App, config []byte, create bool) error {

@@ -133,11 +133,19 @@ func run(ctx context.Context) (err error) {
 		server.RunDeployments(schedulerCtx)
 	}()
 	if provider := cfg.RouteProxy; provider != "" {
+		insecureHTTP, err := strconv.ParseBool(cfg.TraefikInsecureHTTP)
+		if err != nil {
+			return fmt.Errorf("invalid TRAEFIK_INSECURE_HTTP: %w", err)
+		}
+		if insecureHTTP {
+			log.Print("WARNING: local Traefik routes use unencrypted HTTP restricted to configured source addresses")
+		}
 		proxy, err := controlplane.NewProxyController(store, controlplane.ProxyConfig{
 			Provider: provider, APIURL: cfg.ProxyAPIURL, APIToken: cfg.ProxyAPIToken,
 			ProviderToken:       cfg.TraefikProviderToken,
 			CertificateResolver: cfg.TraefikCertResolver,
-			EntryPoint:          cfg.TraefikEntryPoint, CaddyServerID: cfg.CaddyServerID,
+			EntryPoint:          cfg.TraefikEntryPoint, HTTPEntryPoint: cfg.TraefikHTTPEntryPoint,
+			CaddyServerID: cfg.CaddyServerID, InsecureHTTP: insecureHTTP, LocalAllowedCIDRs: cfg.TraefikLocalAllowedCIDRs,
 		})
 		if err != nil {
 			return fmt.Errorf("configure route proxy: %w", err)

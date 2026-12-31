@@ -1,4 +1,187 @@
-# Roadmap de Implementación: `worker-agent` en Go
+# Roadmap: orquestación básica, estable y ligera
+
+## Objetivo y alcance
+
+Construir una alternativa ligera a Kubernetes para entornos pequeños y medianos,
+con servidores de recursos limitados y equipos de operación reducidos. Debe
+ofrecer las funciones esenciales de orquestación —estado deseado, réplicas,
+recuperación, actualizaciones, descubrimiento y exposición de servicios,
+almacenamiento y operación básica— con menor consumo de RAM y complejidad
+operativa. La estabilidad y la protección de los datos prevalecen sobre añadir
+funciones o reducir recursos a costa de la fiabilidad.
+**No se busca compatibilidad con la API de Kubernetes**, manifiestos Kubernetes,
+`kubectl` ni paridad de funcionalidades.
+
+El primer objetivo es Linux, Docker, un control plane con SQLite y de uno a
+varios agentes, incluidos despliegues en los que compartan servidor para ahorrar
+recursos. El control plane único es un punto de fallo; su recuperación no
+equivale a alta disponibilidad. El almacenamiento distribuido con GlusterFS
+forma parte del objetivo para las cargas con volúmenes persistentes; las cargas
+sin volúmenes no deben requerirlo. Las cargas con estado requieren también una
+política explícita de almacenamiento y exclusión. Evitar etcd y servicios
+adicionales innecesarios. Malla, proxy, construcción desde fuente, HPA, Jobs y
+CronJobs deben seguir siendo opcionales para las cargas que no los necesiten;
+documentar las dependencias concretas del perfil distribuido.
+
+El ahorro frente a Kubernetes es un objetivo por demostrar, no un resultado ya
+medido. Los límites de nodos, cargas y RAM soportados se establecerán con
+pruebas reproducibles, sin prometer cifras hasta disponer de mediciones.
+
+## Punto de partida
+
+Ya existen piezas de reconciliación, planificación de réplicas, sondeos,
+actualizaciones, SQLite, red opcional, rutas, Jobs y autoescalado. La integración
+de GlusterFS permite usar un volumen previamente aprovisionado, montar una
+fuente configurada al iniciar el agente y comprobar el tipo de montaje antes de
+preparar volúmenes; también existen utilidades para firewall y configuración de
+quórum de un conjunto de tres réplicas completas. Esto no equivale a
+aprovisionamiento automático ni verifica por sí solo la salud de los datos.
+Su existencia no implica que estén validadas para producción. En particular, el self-fencing
+es de mejor esfuerzo y puede haber réplicas duplicadas en una partición; DNS y
+proxy tienen límites de disponibilidad, y no hay rollback de despliegues.
+Los puntos siguientes están pendientes de implementar **o validar y endurecer**
+según corresponda; no se deben dar por completos solo por existir código.
+
+## P0 — Definir y verificar el núcleo
+
+- [ ] Precisar el perfil mínimo soportado: versiones de Linux y Docker,
+  arquitecturas, dependencias, configuración y límites operativos. Documentar
+  claramente qué componentes son opcionales y qué ocurre si faltan.
+- [ ] Definir escenarios representativos de uno y varios servidores pequeños
+  o medianos, con y sin almacenamiento distribuido. Medir pronto la RAM total
+  de la plataforma y establecer presupuestos por escenario antes de ampliar
+  funcionalidades.
+- [ ] Automatizar una prueba de extremo a extremo con un daemon Docker dedicado:
+  crear una aplicación desde una imagen, alcanzar las réplicas deseadas,
+  comprobar salud, actualizarla, reducirla y eliminarla sin dejar recursos
+  gestionados huérfanos. Verificar el estado observado, no solo la respuesta API.
+- [ ] Probar con dos agentes y Docker dedicados la distribución de réplicas,
+  falta de capacidad, caída y reconexión de un nodo, y reinicio del control plane.
+  Registrar los resultados y hacer explícitas las fases omitidas.
+- [ ] Mantener pruebas automáticas de regresión para reconciliación, scheduler,
+  persistencia y rutas, incluyendo errores y reintentos; ejecutarlas en CI.
+
+**Criterio de salida:** las pruebas del núcleo pasan repetidamente en un entorno
+limpio, con pasos reproducibles y sin requerir HPA, compilación ni proxy.
+
+## P1 — Recuperación y actualizaciones seguras
+
+- [X] Validar idempotencia y recuperación tras reinicios del agente, Docker y
+  control plane, incluidos cambios interrumpidos y errores temporales. Acotar
+  concurrencia, tiempos de espera y backoff; exponer errores persistentes.
+- [ ] Separar y documentar preparación para recibir tráfico y recuperación de
+  procesos: evitar enviar tráfico antes de estar listo o reiniciar aplicaciones
+  solo por un arranque lento. Definir tiempos y umbrales configurables y seguros.
+- [ ] Completar el ciclo de despliegue: progreso y fallo observables, plazo
+  límite, conservación de la revisión anterior y rollback explícito probado.
+  Identificar la imagen por digest para que un tag mutable no cambie el rollout.
+- [ ] Probar que una actualización fallida conserva o restaura el servicio
+  anterior y que el proxy confirma la transición antes de retirar backends,
+  cuando exista ruta. Documentar los límites del drenaje y de las conexiones.
+- [ ] Definir el comportamiento ante particiones y pérdida del control plane:
+  mantener la opción conservadora, mostrar nodos y réplicas inciertos y no
+  prometer exclusión estricta con el self-fencing actual.
+
+**Criterio de salida:** las pruebas de fallo y reinicio recuperan el estado
+deseado sin intervención salvo en casos inciertos, que quedan visibles y con
+procedimiento manual documentado.
+
+## P2 — Servicios y almacenamiento distribuido
+
+- [ ] Validar conectividad y descubrimiento entre nodos, retirada de endpoints
+  no sanos y recuperación tras perder y restaurar la malla. Documentar TTL,
+  cachés y que DNS por sí solo no garantiza balanceo ni conexiones sin cortes.
+- [ ] Validar publicación HTTP/HTTPS con un proxy opcional, errores de
+  configuración y recuperación del proxy. Mantener servicios internos sin
+  necesidad de exponerlos públicamente.
+- [ ] Definir el perfil soportado de GlusterFS: topología, versiones,
+  requisitos de red, discos, quórum y capacidad; documentar qué configura el
+  administrador y qué gestiona Vira. Partir del conjunto de tres réplicas
+  completas en nodos distintos que valida la utilidad actual, sin presentarlo
+  como requisito de todas las instalaciones de GlusterFS.
+- [ ] Completar y validar el ciclo de vida de los volúmenes compartidos:
+  aprovisionamiento inicial documentado, montaje y reconexión en cada nodo,
+  persistencia al reprogramar, políticas de retención y eliminación explícita.
+  Evitar escrituras locales accidentales si falta el montaje y comprobar la
+  identidad y disponibilidad del volumen, no solo el tipo de filesystem.
+- [ ] Exponer al operador estado y errores del montaje y almacenamiento,
+  capacidad disponible, pérdida de quórum y recuperación; impedir nuevas
+  asignaciones con volúmenes cuando no se cumplan las condiciones definidas.
+- [ ] Probar con tres nodos de almacenamiento y datos reales la pérdida y
+  recuperación de un nodo, una partición, falta de quórum y resincronización.
+  Detectar y documentar el tratamiento manual de conflictos o split-brain;
+  no afirmar recuperación automática hasta comprobarla.
+- [ ] Documentar y ensayar copias independientes y restauración de los datos
+  compartidos, incluyendo consistencia de aplicación y pérdida del volumen.
+  La replicación no sustituye a una copia de seguridad.
+- [ ] Para un volumen de un solo escritor, impedir la reasignación automática
+  ante una partición mientras no exista exclusión verificable; requerir
+  intervención o fencing externo. No considerar GlusterFS ni self-fencing
+  suficientes por sí solos para garantizar un único escritor.
+
+**Criterio de salida:** una app sin estado se comunica entre nodos y se publica
+opcionalmente; una app con volumen distribuido conserva sus datos tras reinicios
+y el fallo de un nodo en la topología soportada. Las particiones, los límites
+de escritor único y la restauración desde copia están probados y documentados.
+
+## P3 — Operación y seguridad básicas
+
+- [ ] Exponer estado y causas accionables para nodos, réplicas, despliegues y
+  capacidad insuficiente; añadir consulta de logs con límites de acceso y
+  consumo, sin prometer almacenamiento centralizado.
+- [ ] Documentar y probar copias consistentes y restauración de SQLite junto
+  con las claves e identidades necesarias; verificar el arranque y la recuperación
+  en una instalación limpia sin exponer secretos.
+- [ ] Endurecer el perfil recomendado: TLS y credenciales individuales para
+  agentes remotos, acceso administrativo restringido, permisos mínimos y
+  procedimiento de rotación y revocación. Documentar y probar la renovación de
+  certificados antes de su caducidad.
+- [ ] Documentar instalación, actualización y vuelta atrás de binarios y
+  migraciones de datos, con requisitos de compatibilidad entre control plane y
+  agentes. Probar actualización y restauración desde una versión anterior.
+- [ ] Acotar y limpiar revisiones, eventos, logs y recursos históricos sin
+  borrar datos necesarios para rollback o recuperación.
+
+**Criterio de salida:** un operador puede detectar un fallo, consultar su causa
+y recuperar una copia siguiendo la documentación, sin perder las claves.
+
+## P4 — Ligereza y funcionalidades opcionales
+
+- [ ] Medir RSS, CPU, disco y tiempo de arranque del control plane y del agente
+  en reposo y bajo carga, indicando hardware, número de nodos y réplicas.
+  Establecer presupuestos a partir de esa línea base y detectar regresiones en CI.
+- [ ] Comparar el consumo total de la plataforma con una distribución ligera
+  de Kubernetes, como K3s, en el mismo hardware o máquinas virtuales y con
+  cargas y funciones equivalentes. Registrar versiones, configuración y método,
+  distinguir memoria de aplicaciones y plataforma, e incluir Docker y servicios
+  auxiliares en cada escenario. Publicar las diferencias funcionales para no
+  presentar la comparación como equivalencia completa.
+- [ ] Medir por separado CPU, memoria, disco y red del perfil con GlusterFS,
+  incluyendo el coste de replicación y recuperación; documentar sus requisitos
+  mínimos sin imponerlos a las cargas sin volúmenes distribuidos.
+- [ ] Reducir sondeos, retención y consumo solo cuando las mediciones lo
+  justifiquen, conservando las garantías y pruebas anteriores.
+- [ ] Validar por separado HPA, Jobs, CronJobs y construcción desde fuente,
+  incluyendo límites de recursos y fallos; no bloquear el perfil mínimo por
+  estas funciones. Posponer HA del control plane y API compatible con Kubernetes
+  hasta tener una necesidad y un diseño específicos.
+
+**Criterio de salida:** existen una línea base y una comparación reproducibles,
+presupuestos de recursos documentados para los escenarios soportados y ninguna
+dependencia opcional es imprescindible para el núcleo. Si no se alcanza un
+menor consumo de RAM en un escenario comparable, investigar antes de afirmar
+esa ventaja.
+
+## Referencia histórica y operativa
+
+Lo que sigue conserva notas de implementación y uso anteriores. Algunas pueden
+estar desactualizadas o describir componentes que ya no están activos; no son
+un indicador de validación ni sustituyen el plan anterior. Para el entorno
+local, consultar también [docs/desarrollo-local.md](docs/desarrollo-local.md).
+
+---
+
+# Historial: implementación de `worker-agent` en Go
 
 Este documento detalla los pasos para construir el agente de nodo (`cmd/worker-agent` e `internal/agent/`), encargado de ejecutar contenedores, monitorear salud y métricas, gestionar secretos en RAM y sincronizarse por gRPC con el Control Plane.
 
@@ -301,7 +484,7 @@ La preferencia predeterminada sigue siendo self-fencing. Para **priorizar dispon
 
 ### Rutas y TLS con un proxy externo
 
-Se admite una instancia externa de **Traefik o Caddy**, seleccionada al arrancar el control plane con `ROUTE_PROXY=traefik` o `ROUTE_PROXY=caddy`. Añade `"domain":"app.example.com"` al JSON de la aplicación para publicarla. El dominio debe ser único, estar en minúsculas y no puede modificarse ni eliminarse después de activar la ruta. Los nodos de aplicaciones con dominio deben tener el agente actualizado, `SELF_FENCING=true` y un token individual.
+Se admite una instancia externa de **Traefik o Caddy**, seleccionada al arrancar el control plane con `ROUTE_PROXY=traefik` o `ROUTE_PROXY=caddy`. Añade `"domain":"app.example.com"` al JSON de la aplicación para publicarla. El dominio debe ser único y estar en minúsculas. Se puede sustituir mediante `PUT /api/v1/apps/{app_id}` enviando la configuración completa; si únicamente cambia el dominio, no se recrean los contenedores ni se ejecutan migraciones. El proxy aplica el cambio de forma asíncrona (normalmente en su siguiente reconciliación); el dominio anterior deja de funcionar al aplicar el nuevo, sin periodo de coexistencia. Configura antes el DNS y ten en cuenta que la confirmación de la API no garantiza que el proxy lo haya aplicado ni que el certificado se haya emitido. Para eliminar una ruta hay que eliminar la aplicación. Los nodos de aplicaciones con dominio deben tener el agente actualizado, `SELF_FENCING=true` y un token individual.
 
 El proxy debe poder acceder a los puertos publicados de los contenedores en las IP WireGuard de los nodos. Configura el DNS del dominio hacia el proxy, abre los puertos necesarios para HTTPS y el desafío ACME, y conserva el almacenamiento de certificados del proxy. El proxy obtiene y renueva los certificados; el control plane no guarda claves TLS.
 
@@ -352,6 +535,8 @@ providers:
 ```
 
 La URL del proveedor debe ir por HTTPS o por un túnel privado de confianza; el endpoint incluye direcciones internas de los backends. Configura además en el control plane `TRAEFIK_PROVIDER_TOKEN`, `TRAEFIK_CERT_RESOLVER=le`, `TRAEFIK_ENTRYPOINT=websecure` y `PROXY_API_URL` apuntando a la API de esa instancia. Traefik debe tener definidos por separado el entry point, el resolvedor ACME y su almacenamiento persistente. El control plane comprueba en `/api/http/routers` y `/api/http/services` que Traefik haya aplicado la ruta antes de autorizar la retirada de un backend.
+
+Para pruebas locales únicamente, `TRAEFIK_INSECURE_HTTP=true` usa HTTP con filtro de IP para nombres de prueba y HTTPS para el resto. Además de loopback, `TRAEFIK_LOCAL_ALLOWED_CIDRS` permite añadir orígenes explícitos; el laboratorio WSL añade la pasarela local. Configura por separado `TRAEFIK_HTTP_ENTRYPOINT` y `TRAEFIK_ENTRYPOINT`; el primero debe permitir el desafío HTTP-01 desde Internet si se desean certificados públicos. No uses este modo en producción. El laboratorio lo activa automáticamente: consulta [la guía local](docs/desarrollo-local.md). El TLS de gRPC es independiente.
 
 #### Caddy
 

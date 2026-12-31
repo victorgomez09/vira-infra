@@ -41,7 +41,7 @@ func (s *PlacementStore) Snapshot(ctx context.Context, nodeID string, after *uin
 	rows, err := tx.QueryContext(ctx, `
 		SELECT p.placement_id, p.app_id, p.spec, p.status,
 		       CASE WHEN p.desired_version IS NULL THEN a.config ELSE r.config END,
-		       COALESCE(p.desired_version, a.config_version), p.desired_version,
+		       COALESCE(p.desired_version, a.runtime_version), p.desired_version,
 		       (COALESCE(json_extract(a.config, '$.domain'),'')<>'' OR COALESCE(json_extract(a.config,'$.public_port'),0)<>0), ra.container_id, ra.node_id, ra.version, ra.rejected, ra.request_id
 		FROM placements p LEFT JOIN apps a ON a.app_id=p.managed_app_id
 		LEFT JOIN app_revisions r ON r.app_id=p.managed_app_id AND r.version=p.desired_version

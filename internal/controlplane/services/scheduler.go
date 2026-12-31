@@ -177,7 +177,7 @@ func reserveReplicaResources(ctx context.Context, tx SchedulerTx, nodes map[stri
 func (s *Scheduler) reconcileApp(ctx context.Context, tx SchedulerTx, app models.App, nodes map[string]*models.SchedulerNode, replicas []models.ScheduledReplica, now time.Time) error {
 	policy := app.Autoscaling
 	desired := policy.DesiredReplicas
-	migrationBlocked, err := tx.MigrationBlocked(ctx, app.ID, app.ConfigVersion)
+	migrationBlocked, err := tx.MigrationBlocked(ctx, app.ID, app.RuntimeVersion)
 	if err != nil {
 		return err
 	}
@@ -245,13 +245,13 @@ func (s *Scheduler) reconcileApp(ctx context.Context, tx SchedulerTx, app models
 			break
 		}
 		id := uuid.New().String()
-		if err := tx.CreatePlacement(ctx, id, target.ID, app.ID, app.ConfigVersion); err != nil {
+		if err := tx.CreatePlacement(ctx, id, target.ID, app.ID, app.RuntimeVersion); err != nil {
 			return err
 		}
 		if err := tx.BumpNodes(ctx, target.ID); err != nil {
 			return err
 		}
-		replicas = append(replicas, models.ScheduledReplica{ID: id, Node: target.ID, App: app.ID, Version: app.ConfigVersion, CPU: app.CPUMillicores, Memory: app.MemoryBytes})
+		replicas = append(replicas, models.ScheduledReplica{ID: id, Node: target.ID, App: app.ID, Version: app.RuntimeVersion, CPU: app.CPUMillicores, Memory: app.MemoryBytes})
 		active++
 		target.ReservedCPU = saturatingAdd(target.ReservedCPU, app.CPUMillicores)
 		target.ReservedMemory = saturatingAdd(target.ReservedMemory, app.MemoryBytes)
@@ -283,7 +283,7 @@ func (s *Scheduler) reconcileApp(ctx context.Context, tx SchedulerTx, app models
 		active--
 	}
 	if migrationBlocked {
-		log.Printf("scheduler: app %s (%s) v%d blocked by pending/failed/uncertain migration", app.Slug, app.ID, app.ConfigVersion)
+		log.Printf("scheduler: app %s (%s) v%d blocked by pending/failed/uncertain migration", app.Slug, app.ID, app.RuntimeVersion)
 		return nil
 	}
 	return advanceRollout(ctx, tx, app, desired, nodes, replicas, now)
@@ -331,7 +331,7 @@ func autoscaleCount(app models.App, replicas []models.ScheduledReplica, nodes ma
 		n := nodes[p.Node]
 		if p.Draining || n == nil || now.Sub(n.LastSeen) > OfflineAfter || p.Status == nil ||
 			p.Status.State != "running" || p.Status.HealthStatus != "healthy" ||
-			p.Status.ObservedConfigVersion != p.Version || p.Version != app.ConfigVersion || p.Status.RolloutInProgress || !p.Status.CpuSampleValid || !p.Status.MemorySampleValid ||
+			p.Status.ObservedConfigVersion != p.Version || p.Version != app.RuntimeVersion || p.Status.RolloutInProgress || !p.Status.CpuSampleValid || !p.Status.MemorySampleValid ||
 			math.IsNaN(float64(p.Status.CpuPercent)) || math.IsInf(float64(p.Status.CpuPercent), 0) || p.Status.CpuPercent < 0 {
 			return 0, false
 		}
@@ -363,7 +363,7 @@ func advanceRollout(ctx context.Context, tx SchedulerTx, app models.App, desired
 		online := n != nil && now.Sub(n.LastSeen) <= OfflineAfter
 		ready := online && p.Status != nil && p.Status.State == "running" &&
 			p.Status.HealthStatus == "healthy" && p.Status.ObservedConfigVersion == p.Version && !p.Status.RolloutInProgress
-		if p.Version == app.ConfigVersion {
+		if p.Version == app.RuntimeVersion {
 			if !ready {
 				return nil
 			}
@@ -396,7 +396,7 @@ func advanceRollout(ctx context.Context, tx SchedulerTx, app models.App, desired
 	if node == nil || (app.PullImage && !node.ImagePull) || !canFit(node, app, now) {
 		return nil
 	}
-	if err := tx.StartRollout(ctx, next.ID, app.ConfigVersion, next.Version); err != nil {
+	if err := tx.StartRollout(ctx, next.ID, app.RuntimeVersion, next.Version); err != nil {
 		return err
 	}
 	node.ReservedCPU = saturatingAdd(node.ReservedCPU, app.CPUMillicores)

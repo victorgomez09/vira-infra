@@ -56,13 +56,14 @@ func (a *Autoscaling) IsEnabled() bool {
 
 type App struct {
 	AppConfig
-	ID            string       `json:"app_id"`
-	ConfigVersion uint32       `json:"config_version"`
-	Replicas      []Placement  `json:"replicas"`
-	ReplicaCount  int          `json:"replica_count"`
-	Secrets       []SecretRef  `json:"secrets"`
-	Autoscaling   *Autoscaling `json:"autoscaling,omitempty"`
-	Deleting      bool         `json:"deleting,omitempty"`
+	ID             string       `json:"app_id"`
+	ConfigVersion  uint32       `json:"config_version"`
+	RuntimeVersion uint32       `json:"-"`
+	Replicas       []Placement  `json:"replicas"`
+	ReplicaCount   int          `json:"replica_count"`
+	Secrets        []SecretRef  `json:"secrets"`
+	Autoscaling    *Autoscaling `json:"autoscaling,omitempty"`
+	Deleting       bool         `json:"deleting,omitempty"`
 }
 
 type AppMutation struct {

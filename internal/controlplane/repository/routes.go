@@ -46,7 +46,7 @@ func (t routeTx) RouteRows(ctx context.Context) ([]models.RouteRow, error) {
 func readRouteRows(ctx context.Context, db Reader) ([]models.RouteRow, error) {
 	rows, err := db.QueryContext(ctx, `
 		SELECT a.app_id, a.config, p.placement_id, p.node_id, p.status,
-		       COALESCE(p.desired_version,a.config_version), n.wg_ip, n.last_heartbeat, p.route_draining,
+		       COALESCE(p.desired_version,a.runtime_version), n.wg_ip, n.last_heartbeat, p.route_draining,
 		       EXISTS(SELECT 1 FROM route_deletions d WHERE d.app_id=a.app_id)
 		FROM apps a LEFT JOIN placements p ON p.managed_app_id=a.app_id
 		LEFT JOIN nodes n ON n.node_id=p.node_id

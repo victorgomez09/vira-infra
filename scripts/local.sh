@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Production-like single-node environment: WireGuard mesh, internal DNS, Traefik, ACME and a registry.
+# Single-node environment: WireGuard mesh, Traefik and a registry.
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
@@ -46,11 +46,16 @@ mkdir -p "$bin"
 case $1 in
   up)
     compose up -d --wait
-    compose cp step-ca:/home/step/certs/root_ca.crt .vira-local/step-root-ca.crt
     ;;
   control-plane)
     go build -o "$bin/control-plane" ./cmd/control-plane
-    exec "$bin/control-plane"
+    local_cidrs=${TRAEFIK_LOCAL_ALLOWED_CIDRS:-$(env_value control-plane.env TRAEFIK_LOCAL_ALLOWED_CIDRS)}
+    if [[ $(uname -r) == *[Mm]icrosoft* ]]; then
+      gateway=$(ip -4 route show default | sed -n 's/^default via \([0-9.]*\).*/\1/p' | head -n 1)
+      [[ -n $gateway ]] || { echo "Cannot determine the WSL gateway for Windows access." >&2; exit 1; }
+      local_cidrs="${local_cidrs:+$local_cidrs,}$gateway/32"
+    fi
+    exec env TRAEFIK_INSECURE_HTTP=true TRAEFIK_HTTP_ENTRYPOINT=web TRAEFIK_ENTRYPOINT=websecure TRAEFIK_CERT_RESOLVER=le TRAEFIK_LOCAL_ALLOWED_CIDRS="$local_cidrs" "$bin/control-plane"
     ;;
   agent)
     [[ -f .vira-local/tls/ca.crt ]] || { echo "Start the control plane first." >&2; exit 1; }

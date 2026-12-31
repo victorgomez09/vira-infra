@@ -3,34 +3,11 @@
 name: vira-local
 
 services:
-  # Local ACME certificate authority, standing in for Let's Encrypt.
-  step-ca:
-    image: smallstep/step-ca:0.31.0
-    network_mode: host
-    restart: unless-stopped
-    environment:
-      DOCKER_STEPCA_INIT_NAME: Vira Local CA
-      DOCKER_STEPCA_INIT_DNS_NAMES: localhost,127.0.0.1
-      DOCKER_STEPCA_INIT_ADDRESS: 127.0.0.1:9000
-      DOCKER_STEPCA_INIT_ACME: "true"
-    volumes:
-      - step-ca:/home/step
-    healthcheck:
-      test: ["CMD", "step", "ca", "health"]
-      interval: 3s
-      timeout: 5s
-      retries: 20
-
   # Host networking lets Traefik reach the containers published on the WireGuard IP.
   traefik:
     image: traefik:v3.7
     network_mode: host
     restart: unless-stopped
-    depends_on:
-      step-ca:
-        condition: service_healthy
-    environment:
-      LEGO_CA_CERTIFICATES: /step-certs/root_ca.crt
     command:
       - --entrypoints.web.address=:80
       - --entrypoints.websecure.address=:443
@@ -42,19 +19,11 @@ services:
       - --providers.http.endpoint=http://127.0.0.1:8082/internal/traefik
       - --providers.http.pollinterval=5s
       - --providers.http.headers.Authorization=Bearer ${TRAEFIK_PROVIDER_TOKEN:?set it in control-plane.env}
-      - --certificatesresolvers.le.acme.caserver=https://127.0.0.1:9000/acme/acme/directory
-      - --certificatesresolvers.le.acme.email=admin@vira.local
+      - --certificatesresolvers.le.acme.email=${TRAEFIK_ACME_EMAIL:-}
       - --certificatesresolvers.le.acme.storage=/acme/acme.json
-      - --certificatesresolvers.le.acme.certificatesduration=24
       - --certificatesresolvers.le.acme.httpchallenge.entrypoint=web
     volumes:
-      - traefik-acme:/acme
-      - type: volume
-        source: step-ca
-        target: /step-certs
-        read_only: true
-        volume:
-          subpath: certs
+      - traefik-letsencrypt:/acme
 
   registry:
     image: registry:2
@@ -65,6 +34,5 @@ services:
       - registry:/var/lib/registry
 
 volumes:
-  step-ca:
-  traefik-acme:
   registry:
+  traefik-letsencrypt:

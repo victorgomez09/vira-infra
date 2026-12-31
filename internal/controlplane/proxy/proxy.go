@@ -12,6 +12,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"reflect"
 	"sort"
@@ -36,7 +37,10 @@ type Config struct {
 	ProviderToken       string
 	CertificateResolver string
 	EntryPoint          string
+	HTTPEntryPoint      string
 	CaddyServerID       string
+	InsecureHTTP        bool
+	LocalAllowedCIDRs   string
 }
 
 type Controller struct {
@@ -46,6 +50,7 @@ type Controller struct {
 	token   [32]byte
 	mu      sync.RWMutex
 	traefik []byte
+	localSources []string
 }
 
 func NewController(routes Routes, config Config) (*Controller, error) {
@@ -63,18 +68,56 @@ func NewController(routes Routes, config Config) (*Controller, error) {
 	if config.Provider == "caddy" && !validation.Identifier.MatchString(config.CaddyServerID) {
 		return nil, errors.New("Caddy server ID must be configured")
 	}
+	if config.InsecureHTTP && config.Provider != "traefik" {
+		return nil, errors.New("insecure HTTP mode is only supported for Traefik")
+	}
 	if config.Provider == "traefik" && (len(config.ProviderToken) < 32 ||
-		!validation.Identifier.MatchString(config.CertificateResolver) || !validation.Identifier.MatchString(config.EntryPoint)) {
+		!validation.Identifier.MatchString(config.CertificateResolver) ||
+		!validation.Identifier.MatchString(config.EntryPoint) ||
+		(config.InsecureHTTP && (!validation.Identifier.MatchString(config.HTTPEntryPoint) || config.HTTPEntryPoint == config.EntryPoint))) {
 		return nil, errors.New("Traefik requires a provider token, certificate resolver and entry point")
+	}
+	localSources := []string{"127.0.0.0/8", "::1/128"}
+	if config.LocalAllowedCIDRs != "" {
+		if !config.InsecureHTTP {
+			return nil, errors.New("local allowed CIDRs require insecure HTTP mode")
+		}
+		for _, raw := range strings.Split(config.LocalAllowedCIDRs, ",") {
+			prefix, err := netip.ParsePrefix(strings.TrimSpace(raw))
+			if err != nil || prefix != prefix.Masked() {
+				return nil, fmt.Errorf("invalid local allowed CIDR %q", raw)
+			}
+			localSources = append(localSources, prefix.String())
+		}
 	}
 	config.APIURL = strings.TrimRight(config.APIURL, "/")
 	return &Controller{routes: routes, config: config, client: &http.Client{Timeout: 5 * time.Second},
-		token: sha256.Sum256([]byte(config.ProviderToken))}, nil
+		token: sha256.Sum256([]byte(config.ProviderToken)), localSources: localSources}, nil
 }
 
 func isLoopback(host string) bool {
 	ip := net.ParseIP(host)
 	return host == "localhost" || ip != nil && ip.IsLoopback()
+}
+
+func localHTTPDomain(domain string) bool {
+	for _, suffix := range []string{"nip.io", "sslip.io", "traefik.me"} {
+		if domain == suffix || strings.HasSuffix(domain, "."+suffix) {
+			return true
+		}
+	}
+	parts := strings.FieldsFunc(domain, func(r rune) bool { return r == '.' || r == '-' })
+	for i := 0; i+3 < len(parts); i++ {
+		ip := net.ParseIP(strings.Join(parts[i:i+4], "."))
+		if ip != nil && (ip.IsPrivate() || ip.IsLoopback() || ip.IsLinkLocalUnicast()) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Controller) httpOnly(domain string) bool {
+	return p.config.InsecureHTTP && localHTTPDomain(domain)
 }
 
 func (p *Controller) Run(ctx context.Context) {
@@ -150,6 +193,7 @@ func (p *Controller) traefikConfig(routes []models.Route) ([]byte, error) {
 		routers, services map[string]any
 	}
 	sections := map[string]*section{}
+	hasLocalHTTP := false
 	for _, route := range routes {
 		if route.Deleting {
 			continue
@@ -174,10 +218,22 @@ func (p *Controller) traefikConfig(routes []models.Route) ([]byte, error) {
 			}
 		}
 		if kind == "http" {
-			sections[kind].routers[name] = map[string]any{
-				"rule": "Host(`" + route.Domain + "`)", "service": name,
-				"entryPoints": []string{p.config.EntryPoint}, "tls": map[string]string{"certResolver": p.config.CertificateResolver},
+			entryPoint := p.config.EntryPoint
+			local := p.httpOnly(route.Domain)
+			if local {
+				entryPoint = p.config.HTTPEntryPoint
+				hasLocalHTTP = true
 			}
+			router := map[string]any{
+				"rule": "Host(`" + route.Domain + "`)", "service": name,
+				"entryPoints": []string{entryPoint},
+			}
+			if local {
+				router["middlewares"] = []string{"vira-local-only"}
+			} else {
+				router["tls"] = map[string]string{"certResolver": p.config.CertificateResolver}
+			}
+			sections[kind].routers[name] = router
 		} else {
 			router := map[string]any{"service": name, "entryPoints": []string{l4EntryPoint(route)}}
 			if kind == "tcp" {
@@ -189,7 +245,15 @@ func (p *Controller) traefikConfig(routes []models.Route) ([]byte, error) {
 	}
 	result := map[string]any{}
 	for kind, cfg := range sections {
-		result[kind] = map[string]any{"routers": cfg.routers, "services": cfg.services}
+		section := map[string]any{"routers": cfg.routers, "services": cfg.services}
+		if kind == "http" && hasLocalHTTP {
+			section["middlewares"] = map[string]any{
+				"vira-local-only": map[string]any{"ipAllowList": map[string]any{
+					"sourceRange": p.localSources,
+				}},
+			}
+		}
+		result[kind] = section
 	}
 	return json.Marshal(result)
 }
@@ -233,17 +297,26 @@ func (p *Controller) verifyTraefik(ctx context.Context, routes []models.Route) e
 			Rule        string   `json:"rule"`
 			Service     string   `json:"service"`
 			EntryPoints []string `json:"entryPoints"`
-			TLS         struct {
+			Middlewares []string `json:"middlewares"`
+			TLS         *struct {
 				CertResolver string `json:"certResolver"`
 			} `json:"tls"`
 		}
 		if _, err := p.request(ctx, http.MethodGet, "/api/http/routers/"+url.PathEscape(name), nil, "", &router); err != nil {
 			return err
 		}
+		local := p.httpOnly(route.Domain)
+		entryPoint := p.config.EntryPoint
+		tlsMatches := router.TLS != nil && router.TLS.CertResolver == p.config.CertificateResolver
+		if local {
+			entryPoint = p.config.HTTPEntryPoint
+			tlsMatches = router.TLS == nil && len(router.Middlewares) == 1 &&
+				(router.Middlewares[0] == "vira-local-only" || router.Middlewares[0] == "vira-local-only@http")
+		}
 		if router.Status != "enabled" || router.Rule != "Host(`"+route.Domain+"`)" ||
-			(router.Service != name && router.Service != "vira-"+route.ID) || router.TLS.CertResolver != p.config.CertificateResolver ||
-			len(router.EntryPoints) != 1 || router.EntryPoints[0] != p.config.EntryPoint {
-			return fmt.Errorf("Traefik has not applied router %s (status=%q rule=%q service=%q resolver=%q)", name, router.Status, router.Rule, router.Service, router.TLS.CertResolver)
+			(router.Service != name && router.Service != "vira-"+route.ID) || !tlsMatches ||
+			len(router.EntryPoints) != 1 || router.EntryPoints[0] != entryPoint {
+			return fmt.Errorf("Traefik has not applied router %s (status=%q rule=%q service=%q tls=%v)", name, router.Status, router.Rule, router.Service, router.TLS)
 		}
 		var service struct {
 			Status       string `json:"status"`
